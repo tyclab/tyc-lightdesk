@@ -86,6 +86,16 @@ class Control:
 
 
 @dataclass(frozen=True)
+class LightState:
+    """A row of a room's light states: the state holds where its slot holds a lamp of the room and its condition
+    renders true; a row without either always holds."""
+
+    name: str
+    slot: str | None
+    condition: str | None
+
+
+@dataclass(frozen=True)
 class Tables:
     rooms: dict[str, tuple[str, ...]]
     sets: dict[str, tuple[str, ...]]
@@ -105,6 +115,13 @@ class Tables:
     beside: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """Per source, the technologies whose lamps, while the source's stream runs on them, let a look that goes out
     whole pass beside them: the device ignores the look's call there."""
+    states: dict[str, tuple[LightState, ...]] = field(default_factory=dict)
+    """Per room, its light states, the first that holds first."""
+    shadow: frozenset[str] = frozenset()
+    """The rooms in shadow: decided and recorded, never sent to."""
+
+    def room_of(self, lamp: str) -> str | None:
+        return next((room for room, lamps in self.rooms.items() if lamp in lamps), None)
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
         """The lamps of a room or a set; None for anything else."""
@@ -187,7 +204,16 @@ def _named_action(config: dict) -> dict:
 
 
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
-ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
+LIGHT_STATE = vol.Schema(
+    {vol.Required("state"): _name, vol.Optional("slot"): _name, vol.Optional("while"): cv.template}
+)
+ROOM = vol.Schema(
+    {
+        vol.Required("lamps"): _LAMPS,
+        vol.Optional("shadow", default=False): cv.boolean,
+        vol.Optional("states", default=[]): vol.All(cv.ensure_list, [LIGHT_STATE]),
+    }
+)
 SET = _LAMPS
 SLOTS = vol.All(cv.ensure_list, vol.Length(min=1), [_name])
 ACTIONS = ("step", "toggle", "recall", "signal")
@@ -371,7 +397,16 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
                 reasons.extend(_invalid(f"{file}: {section}.{name}", err))
         return good
 
-    rooms = {name: tuple(room["lamps"]) for name, room in entries("rooms", ROOM).items()}
+    room_rows = entries("rooms", ROOM)
+    rooms = {name: tuple(room["lamps"]) for name, room in room_rows.items()}
+    states = {
+        name: tuple(
+            LightState(row["state"], row.get("slot"), row["while"].template if "while" in row else None)
+            for row in room["states"]
+        )
+        for name, room in room_rows.items()
+        if room["states"]
+    }
     sets = {name: tuple(lamps) for name, lamps in entries("sets", SET).items()}
     source_rows = entries("sources", SOURCE)
     sources = {name: tuple(row["slots"]) for name, row in source_rows.items()}
@@ -433,7 +468,17 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         uptimes=uptimes,
         over_stream=over_stream,
         beside=beside,
+        states=states,
+        shadow=frozenset(name for name, room in room_rows.items() if room["shadow"]),
     )
+    for room, rows in states.items():
+        where = f"{found['rooms'][room][0]}: rooms.{room}.states"
+        names = [row.name for row in rows]
+        for name in sorted({name for name in names if names.count(name) > 1}):
+            reasons.append(f"{where}: {name} stands twice")
+        for row in rows if not slots_twice else ():
+            if row.slot is not None and row.slot not in order:
+                reasons.append(f"{where}.{row.name}: {row.slot} is no slot")
     for address in uptimes:
         if reason := tables.no_address(address):
             reasons.append(f"{found['uptimes'][address][0]}: uptimes.{address}: {reason}")

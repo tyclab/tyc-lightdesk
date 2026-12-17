@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
@@ -65,6 +66,7 @@ RESERVE_SCHEMA = vol.Schema(
         vol.Optional("keep", default=False): cv.boolean,
     }
 )
+RECORD_SCHEMA = vol.Schema({vol.Optional("room"): cv.string})
 RELEASED_SCHEMA = vol.Schema(
     {
         vol.Required("source"): cv.string,
@@ -160,6 +162,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def released(call: ServiceCall) -> ServiceResponse:
         return await desk.async_released(**call.data)
 
+    async def record(call: ServiceCall) -> ServiceResponse:
+        room = call.data.get("room")
+        if room is None:
+            return {"record": desk.records()}
+        if room not in desk.tables.rooms:
+            raise ServiceValidationError(f"Record refused: no room is named {room!r}")
+        return {"holder": desk.holder(room), "sent": desk.sent_record(room), "record": desk.records(room)}
+
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "release", release, RELEASE_SCHEMA, SupportsResponse.OPTIONAL)
@@ -167,4 +177,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, "press", press, PRESS_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "reserve", reserve, RESERVE_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "released", released, RELEASED_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "record", record, RECORD_SCHEMA, SupportsResponse.ONLY)
+    hass.async_create_task(async_load_platform(hass, "sensor", DOMAIN, {}, config), "tyc_lightdesk entities")
     return True

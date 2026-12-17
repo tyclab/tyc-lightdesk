@@ -20,6 +20,10 @@ report what the row causes, the press takes a hold: a wish of the row's source w
 the row's room reads someone and the row's time after it read nobody. Where the control's bridge carries the press out,
 only a report after the press counts; where the engine does, its recall must have been sent to every target.
 
+A room in shadow is decided as usual, and nothing is sent to its lamps: each call that would go to them is recorded
+instead, beside what the lamps report, and counts as shown. Each room has three entities: its light state, its holder
+and its sent record; the engine keeps a longer record of its own.
+
 A stream reserves its lamps before its first frame and holds them, stored, until its player reports for the same
 session and arm that it stopped; an answer without an armed state releases nothing. The lamps it darkens get an off;
 the picture they showed before is kept in the store where the reservation asks for it, and given back at the release.
@@ -28,6 +32,7 @@ the picture they showed before is kept in the store where the reservation asks f
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 from collections import deque
@@ -41,6 +46,7 @@ from homeassistant.const import ATTR_RESTORED, STATE_OFF, STATE_ON, STATE_UNAVAI
 from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     TrackTemplate,
     TrackTemplateResult,
@@ -56,7 +62,20 @@ from homeassistant.helpers.template import Template, result_as_boolean
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
-from .send import REFUSED, SENT, Answer, Call, async_send, calls_for, describe, entity_of, gone, reachable, target_of
+from .send import (
+    REFUSED,
+    SENT,
+    SHADOW,
+    Answer,
+    Call,
+    async_send,
+    calls_for,
+    describe,
+    entity_of,
+    gone,
+    reachable,
+    target_of,
+)
 from .tables import ACTIONS, Control, Look, Tables, check, read_folder
 from .wishes import (
     ARMED,
@@ -78,6 +97,16 @@ STORE_VERSION = 1
 STORE_KEY = "tyc_lightdesk.wishes"
 CONFIRM = 5.0
 """Seconds in which the lamps' report must confirm a press for the press to take a hold."""
+RECENT = CONFIRM
+"""Seconds in which a lamp's report that matches a call the engine would have sent in shadow confirms no press."""
+RECORD = 500
+"""Entries the engine's own record keeps: sends, calls not sent in shadow, and the reports of lamps in shadow."""
+ATTRIBUTES = 8192
+"""Bytes a holder's attributes may take; the recorder drops an entity's attributes past 16384."""
+SIGNAL = "tyc_lightdesk_changed"
+"""Sent when a winner, a wait or a send changed: the entities write their state."""
+SIGNAL_ROOMS = "tyc_lightdesk_rooms"
+"""Sent when the tables were reloaded: rooms may have come or gone."""
 
 
 class Refused(Exception):
@@ -170,6 +199,8 @@ class Record:
     calls: tuple[str, ...]
     answer: str
     why: str | None
+    by: str | None = None
+    """What the send is for: a wish, a command, a stream's off, a kept level or picture."""
 
 
 class Lightdesk:
@@ -217,6 +248,11 @@ class Lightdesk:
         """Wishes dropped at the setup, whose kept levels go back once Home Assistant has started."""
         self.reservations: dict[str, Reservation] = {}
         """Per source, its stream's reservation."""
+        self.room_sent: dict[str, dict[str, Record]] = {}
+        """Per room, per target, the last send to the room's lamps."""
+        self.record: deque[dict[str, Any]] = deque(maxlen=RECORD)
+        self.would: dict[str, tuple[float, str]] = {}
+        """Per lamp in shadow, when the engine last would have sent a wish's look to it, and the state it would show."""
 
     # The tables
 
@@ -241,6 +277,9 @@ class Lightdesk:
         tables = await self.async_load()
         lamps = {lamp for room in tables.rooms.values() for lamp in room}
         self.shown = {lamp: wish for lamp, wish in self.shown.items() if lamp in lamps}
+        self.room_sent = {room: sent for room, sent in self.room_sent.items() if room in tables.rooms}
+        # What the engine would have sent counts against a press only while its room stays in shadow.
+        self.would = {lamp: would for lamp, would in self.would.items() if tables.room_of(lamp) in tables.shadow}
         dropped = []
         for wish in list(self.wishes.values()):
             if reason := why_not(tables, wish):
@@ -253,6 +292,7 @@ class Lightdesk:
         if self.started:
             self._watch()
         self._decide(dropped)
+        async_dispatcher_send(self.hass, SIGNAL_ROOMS)
         await self._save()
 
     # Start and store
@@ -482,6 +522,7 @@ class Lightdesk:
         not where that look is of values, which set the brightness themselves.
         """
         self.decision = self._decision()
+        async_dispatcher_send(self.hass, SIGNAL)
         if not self.started:
             self.dropped.extend(ended or ())
             return
@@ -490,6 +531,7 @@ class Lightdesk:
             lamp: item for lamp, item in self.pictures.items() if self.decision.winners.get(lamp) == item.after
         }
         painting = {(item.after, lamp) for lamp, item in self.pictures.items()}
+        shadow = {lamp for room in self.tables.shadow for lamp in self.tables.rooms[room]}
         for wish_id, lamps in self.decision.shows.items():
             if (reservation := self._reservation(wish_id)) is not None:
                 self._darken(reservation, lamps)
@@ -506,7 +548,10 @@ class Lightdesk:
             if not look.again:
                 due = tuple(lamp for lamp in due if lamp not in wish.sent_to)
             if look.kind != "values":
-                # Goes out whole, once: a queued send of it is checked again when it leaves the queue.
+                # Goes out whole, once: a queued send of it is checked again when it leaves the queue. While a lamp of
+                # it is in shadow, only those lamps make it due: it is held back for the others.
+                if shaded := shadow.intersection(lamps):
+                    due = tuple(lamp for lamp in due if lamp in shaded)
                 due = lamps if due and not any((wish_id, lamp) in self.queued for lamp in lamps) else ()
             else:
                 due = tuple(lamp for lamp in due if (wish_id, lamp) not in self.queued)
@@ -621,24 +666,111 @@ class Lightdesk:
                 await stack.enter_async_context(self.turns.setdefault(part, asyncio.Lock()))
             yield
 
-    async def _send(self, target: str, calls: list[Call], each: bool = False) -> Answer:
-        """Send, and record the answer as the target's last send."""
-        return self._record(target, calls, await async_send(self.hass, calls, each))
+    async def _send(
+        self,
+        target: str,
+        calls: list[Call],
+        lamps: tuple[str, ...],
+        by: str,
+        automatic: bool = True,
+        each: bool = False,
+        whole: bool = False,
+        look: str | None = None,
+    ) -> Answer:
+        """Send, and record the answer as the target's last send and as the last send to each room of the lamps.
 
-    async def _send_look_to(self, target: str, look: Look, lamps: tuple[str, ...], each: bool = False) -> Answer:
+        What would reach a lamp of a room in shadow is recorded and not sent: a call to lamps by name loses those
+        lamps; a look that goes out `whole` and reaches such a lamp goes nowhere, to none of its lamps.
+        """
+        shadow = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
+        if shadow:
+            calls = self._shadow(target, calls, lamps, shadow, by, automatic, whole, look)
+            if not calls:
+                return Answer(SHADOW)
+            lamps = tuple(lamp for lamp in lamps if lamp not in shadow)
+        return self._record(target, calls, lamps, by, await async_send(self.hass, calls, each), look)
+
+    async def _send_look_to(
+        self,
+        target: str,
+        look: Look,
+        lamps: tuple[str, ...],
+        by: str,
+        automatic: bool = True,
+        each: bool = False,
+    ) -> Answer:
         """Send a look: a template in its action calls that cannot be rendered now refuses the send."""
         try:
             calls = calls_for(self.hass, look, lamps)
         except HomeAssistantError as err:
             # Home Assistant names the template's own error as the cause.
-            return self._record(target, [], Answer(REFUSED, f"look {look.name}: {err.__cause__ or err}"))
-        return await self._send(target, calls, each)
+            why = f"look {look.name}: {err.__cause__ or err}"
+            return self._record(target, [], lamps, by, Answer(REFUSED, why), look.name)
+        return await self._send(target, calls, lamps, by, automatic, each, look.kind != "values", look.name)
 
-    def _record(self, target: str, calls: list[Call], answer: Answer) -> Answer:
-        self.sent[target] = Record(dt_util.utcnow(), describe(calls), answer.answer, answer.why)
+    def _record(
+        self, target: str, calls: list[Call], lamps: tuple[str, ...], by: str, answer: Answer, look: str | None
+    ) -> Answer:
+        record = Record(dt_util.utcnow(), describe(calls), answer.answer, answer.why, by)
+        self.sent[target] = record
+        for room in {self.tables.room_of(lamp) for lamp in lamps} - {None}:
+            self.room_sent.setdefault(room, {})[target] = record
+        self._note(answer.answer, target, calls, lamps, by, answer.why, look)
         if answer.answer != SENT:
             LOGGER.warning("Send to %s %s: %s", target, answer.answer, answer.why)
+        async_dispatcher_send(self.hass, SIGNAL)
         return answer
+
+    def _shadow(
+        self,
+        target: str,
+        calls: list[Call],
+        lamps: tuple[str, ...],
+        shadow: tuple[str, ...],
+        by: str,
+        automatic: bool,
+        whole: bool,
+        look: str | None,
+    ) -> list[Call]:
+        """Record what would reach the lamps in shadow; give back what may still go to the others. A look that goes
+        out whole (a scene, a preset, action calls) cannot leave a lamp out: it is held back for all its lamps, and
+        recorded for all of them. Any other send is of calls to lamps by name."""
+        would: list[Call] = list(calls) if whole else []
+        rest: list[Call] = []
+        for domain, action, data, called in calls if not whole else ():
+            ids = called["entity_id"]
+            if mine := [lamp for lamp in ids if lamp in shadow]:
+                would.append((domain, action, data, {**called, "entity_id": mine}))
+            if others := [lamp for lamp in ids if lamp not in shadow]:
+                rest.append((domain, action, data, {**called, "entity_id": others}))
+        if not would:
+            return rest
+        self._note(SHADOW, target, would, lamps if whole else shadow, by, None, look)
+        if automatic:
+            off = all((domain, action) == ("light", "turn_off") for domain, action, *_ in would)
+            for lamp in shadow:
+                self.would[lamp] = (self.hass.loop.time(), STATE_OFF if off else STATE_ON)
+        return rest
+
+    def _note(
+        self,
+        kind: str,
+        target: str,
+        calls: list[Call],
+        lamps: tuple[str, ...],
+        by: str | None,
+        why: str | None,
+        look: str | None,
+    ) -> None:
+        """An entry of the engine's own record: beside each call as the sent record names it, its data."""
+        rooms = sorted({self.tables.room_of(lamp) for lamp in lamps} - {None})
+        entry = {"time": dt_util.utcnow().isoformat(), "kind": kind, "target": target, "calls": list(describe(calls))}
+        entry.update({"data": [data for _, _, data, _ in calls], "lamps": list(lamps), "rooms": rooms, "by": by})
+        if look:
+            entry["look"] = look
+        if why:
+            entry["why"] = why
+        self.record.append(entry)
 
     async def _send_look(self, target: str, item: LookSend) -> None:
         """A send counts as queued until it is done, so that no decision meanwhile queues it again. Then the engine
@@ -663,9 +795,11 @@ class Lightdesk:
         if reason := gone(self.hass, look):
             if self.gone.get(wish.id) != reason:
                 LOGGER.warning("Look %s of %s is gone, nothing is sent: %s", look.name, wish.source, reason)
-            self.gone[wish.id] = reason
+                self.gone[wish.id] = reason
+                async_dispatcher_send(self.hass, SIGNAL)
             return None
-        self.gone.pop(wish.id, None)
+        if self.gone.pop(wish.id, None) is not None:
+            async_dispatcher_send(self.hass, SIGNAL)
         if look.kind != "values":
             lamps = showing
             if (entity := entity_of(look)) and not reachable(self.hass, entity):
@@ -679,9 +813,13 @@ class Lightdesk:
                 state = self.hass.states.get(lamp)
                 if lamp not in wish.kept and state and state.state == "on" and state.attributes.get("brightness"):
                     wish.kept[lamp] = int(state.attributes["brightness"])
-        answer = await self._send_look_to(target, look, lamps)
-        if answer.answer != SENT:
+        answer = await self._send_look_to(target, look, lamps, f"wish {wish.id} of {wish.source}")
+        if answer.answer not in (SENT, SHADOW):
             return None
+        if answer.answer == SHADOW:
+            # Held back by a room in shadow: shown there only, and it goes to its other lamps once none is in shadow.
+            lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
+            showing = tuple(lamp for lamp in showing if self.tables.room_of(lamp) in self.tables.shadow)
         for lamp in lamps:
             self.shown[lamp] = wish.id
             if lamp in self.levels:
@@ -703,7 +841,8 @@ class Lightdesk:
             return
         if item.after is not None and self.shown.get(item.lamp) != item.after:
             return
-        await self._send(target, [("light", "turn_on", {"brightness": item.level}, {"entity_id": [item.lamp]})])
+        calls: list[Call] = [("light", "turn_on", {"brightness": item.level}, {"entity_id": [item.lamp]})]
+        await self._send(target, calls, (item.lamp,), "a kept level")
 
     async def _send_dark(self, target: str, item: DarkSend) -> None:
         """As for a look, the engine decides again once the off went out: the reservation may have ended while it was
@@ -713,10 +852,11 @@ class Lightdesk:
             showing = self.decision.shows.get(item.reservation, ())
             lamps = tuple(lamp for lamp in item.lamps if lamp in showing and reachable(self.hass, lamp))
             if lamps:
-                answer = await self._send(target, [("light", "turn_off", {}, {"entity_id": list(lamps)})])
+                calls: list[Call] = [("light", "turn_off", {}, {"entity_id": list(lamps)})]
+                answer = await self._send(target, calls, lamps, f"reservation {item.reservation}")
         finally:
             self.queued -= {(item.reservation, lamp) for lamp in item.lamps}
-        if answer is None or answer.answer != SENT:
+        if answer is None or answer.answer not in (SENT, SHADOW):
             return
         for lamp in lamps:
             self.shown[lamp] = item.reservation
@@ -728,15 +868,16 @@ class Lightdesk:
         engine decides again: where the picture did not go out, the lamp gets the look of its winner."""
         try:
             if (
-                all(item.lamp not in lamps for lamps in self.tables.rooms.values())
+                self.tables.room_of(item.lamp) is None
                 or self.decision.winners.get(item.lamp) != item.after
                 or not reachable(self.hass, item.lamp)
             ):
                 return
             values = {key: value for key, value in item.picture.items() if key != "state"}
             action = "turn_on" if item.picture["state"] == STATE_ON else "turn_off"
-            answer = await self._send(target, [("light", action, values, {"entity_id": [item.lamp]})])
-            if answer.answer == SENT and item.after is not None:
+            calls: list[Call] = [("light", action, values, {"entity_id": [item.lamp]})]
+            answer = await self._send(target, calls, (item.lamp,), "a kept picture")
+            if answer.answer in (SENT, SHADOW) and item.after is not None:
                 self.shown[item.lamp] = item.after
         finally:
             if self.pictures.get(item.lamp) is item:
@@ -919,6 +1060,93 @@ class Lightdesk:
                 why.setdefault(wish.id, {})[lamp] = reason
         return why
 
+    # What the engine says: per room its light state, its holder and its sent record
+
+    def light_state(self, room: str) -> str | None:
+        """The first of the room's light states that holds; None where none holds."""
+        slots = {holder.slot for lamp in self.tables.rooms.get(room, ()) if (holder := self.winner(lamp))}
+        for row in self.tables.states.get(room, ()):
+            if row.slot is not None and row.slot not in slots:
+                continue
+            if row.condition is not None and not self._holds(row.condition):
+                continue
+            return row.name
+        return None
+
+    def holder(self, room: str) -> dict[str, Any]:
+        """Per lamp its winner; per wish of the room's lamps that waits, its lamps and why; the looks that are gone."""
+        lamps = self.tables.rooms.get(room, ())
+        winners = {}
+        for lamp in lamps:
+            holder = self.winner(lamp)
+            winners[lamp] = {"id": holder.id, "slot": holder.slot, "source": holder.source} if holder else None
+        waits = {}
+        for wish_id, why in self.why_waiting().items():
+            mine = {lamp: reason for lamp, reason in why.items() if lamp in lamps}
+            if mine:
+                wish = self.wishes[wish_id]
+                waits[wish_id] = {"source": wish.source, "look": wish.look, "lamps": mine}
+        gone = {
+            wish_id: {"source": wish.source, "look": wish.look, "why": self.gone[wish_id]}
+            for wish_id, wish in self.wishes.items()
+            if wish_id in self.gone and set(lamps_of(self.tables, wish)) & set(lamps)
+        }
+        return {"lamps": winners, "waits": waits, "gone": gone, "shadow": room in self.tables.shadow}
+
+    def holder_attributes(self, room: str) -> dict[str, Any]:
+        """The holder, small enough for the recorder. Where it is too long, its waits give their number of lamps
+        only; then its lamps are counted per winning source; then its waits and gone looks are counted. The whole
+        holder is in the action `record`."""
+        holder = self.holder(room)
+        if len(json.dumps(holder)) > ATTRIBUTES:
+            for wait in holder["waits"].values():
+                wait["lamps"] = len(wait["lamps"])
+        if len(json.dumps(holder)) > ATTRIBUTES:
+            sources: dict[str, int] = {}
+            for winner in holder.pop("lamps").values():
+                source = winner["source"] if winner else "none"
+                sources[source] = sources.get(source, 0) + 1
+            holder["sources"] = sources
+        if len(json.dumps(holder)) > ATTRIBUTES:
+            holder["waits"], holder["gone"] = len(holder["waits"]), len(holder["gone"])
+        return holder
+
+    def sent_record(self, room: str) -> dict[str, dict[str, Any]]:
+        """Per target, the last send to the room's lamps: its time, its calls, its answer, why, and what it was for.
+        A target goes by its name; where two share one, each by its name and its id."""
+        sent = self.room_sent.get(room, {})
+        names = {target: target_name(self.hass, target) for target in sent}
+        shared = {name for name in names.values() if list(names.values()).count(name) > 1}
+        return {
+            (f"{names[target]} ({target})" if names[target] in shared else names[target]): {
+                "time": record.time.isoformat(),
+                "calls": list(record.calls),
+                "answer": record.answer,
+                "why": record.why,
+                "by": record.by,
+            }
+            for target, record in sent.items()
+        }
+
+    def sent_attributes(self, room: str) -> dict[str, dict[str, Any]]:
+        """The sent record, small enough for the recorder: where it is too long, the latest sends that fit. The whole
+        record is in the action `record`."""
+        sent = self.sent_record(room)
+        if len(json.dumps(sent)) <= ATTRIBUTES:
+            return sent
+        kept: dict[str, dict[str, Any]] = {}
+        size = 0
+        for name, record in sorted(sent.items(), key=lambda item: item[1]["time"], reverse=True):
+            size += len(json.dumps({name: record}))
+            if size > ATTRIBUTES:
+                break
+            kept[name] = record
+        return kept
+
+    def records(self, room: str | None = None) -> list[dict[str, Any]]:
+        """The engine's own record, oldest first, of one room or of all."""
+        return [entry for entry in self.record if room is None or room in entry["rooms"]]
+
     # Lamps that come back
 
     @callback
@@ -968,6 +1196,15 @@ class Lightdesk:
                 self.events[control] = events[control]
         if controls:
             self.watching.append(async_track_state_change_event(self.hass, controls, self._event_changed))
+        conditions = sorted({row.condition for rows in self.tables.states.values() for row in rows if row.condition})
+        if conditions:
+            tracks = [TrackTemplate(Template(condition, self.hass), None) for condition in conditions]
+
+            @callback
+            def changed(*_: Any) -> None:
+                async_dispatcher_send(self.hass, SIGNAL)
+
+            self.watching.append(async_track_template_result(self.hass, tracks, changed).async_remove)
 
     def _number(self, entity_id: str) -> float | None:
         state = self.hass.states.get(entity_id)
@@ -981,8 +1218,16 @@ class Lightdesk:
     def _lamp_changed(self, event: Event[EventStateChangedData]) -> None:
         """A lamp that was unavailable reports again: it gets the look that wins on it. Not again where its
         integration only started (its state was restored): it still shows its look, and a wish that came meanwhile
-        goes out."""
+        goes out.
+
+        What a lamp in shadow reports is recorded beside the calls the engine would have sent to it."""
         lamp, old, new = event.data["entity_id"], event.data["old_state"], event.data["new_state"]
+        if new is not None and (room := self.tables.room_of(lamp)) in self.tables.shadow:
+            report = {"time": dt_util.utcnow().isoformat(), "kind": "report", "lamps": [lamp], "rooms": [room]}
+            report["state"] = new.state
+            if (brightness := new.attributes.get("brightness")) is not None:
+                report["brightness"] = brightness
+            self.record.append(report)
         if new is None or new.state == STATE_UNKNOWN:
             return
         if new.state == STATE_UNAVAILABLE:
@@ -1090,6 +1335,14 @@ class Lightdesk:
                 return
             self._stop_waiting(row.name)
             seen = tuple(state.entity_id for state in states)
+            now = self.hass.loop.time()
+            if any(
+                (would := self.would.get(lamp)) and now - would[0] <= RECENT and would[1] == wanted for lamp in seen
+            ):
+                LOGGER.info(
+                    "Press of %s: its lamps report what the engine would have sent in shadow; no hold", row.name
+                )
+                return
             self.hass.async_create_task(self._hold(row, seen), "tyc_lightdesk hold", eager_start=False)
 
         @callback
@@ -1252,7 +1505,7 @@ class Lightdesk:
             LOGGER.info("Press of %s takes no hold: its recall was not sent", press.row.name)
 
     async def _run_part(self, target: str, part: Part) -> bool:
-        """Answers whether the part was sent."""
+        """Answers whether the part was sent, or recorded where its lamps are in shadow."""
         command = part.command
         what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
@@ -1308,13 +1561,17 @@ class Lightdesk:
                 calls = [("light", "turn_on", {}, {"entity_id": list(lamps)})]
         else:
             # Its calls are made each, so that a lamp that refuses keeps no other from its look; action calls in order.
-            answer = await self._send_look_to(target, look, lamps, each=look.kind != "actions")
+            answer = await self._send_look_to(
+                target, look, lamps, f"command {command.id} of {command.source}", False, look.kind != "actions"
+            )
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
-            return answer.answer == SENT
+            return answer.answer in (SENT, SHADOW)
         if calls:
-            answer = await self._send(target, calls, each=True)
+            answer = await self._send(
+                target, calls, lamps, f"command {command.id} of {command.source}", False, each=True
+            )
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
-            return answer.answer == SENT
+            return answer.answer in (SENT, SHADOW)
         return False
 
     def _below(self, command: Command, lamps: tuple[str, ...]) -> tuple[str, ...]:
@@ -1382,12 +1639,13 @@ class Lightdesk:
             else ("light", "turn_on", {} if level is None else {"brightness": level}, {"entity_id": group})
             for level, group in back.items()
         ]
+        by = f"command {command.id} of {command.source}"
         for _ in range(command.blinks):
             for calls in (flash, restore):
                 if self._below(command, lamps) != lamps:
                     return "stopped: a higher slot took one of its lamps"
-                answer = await self._send(target, calls)
-                if answer.answer != SENT:
+                answer = await self._send(target, calls, lamps, by, False)
+                if answer.answer not in (SENT, SHADOW):
                     return f"stopped: {answer.answer}"
                 await asyncio.sleep(command.period / 2)
         return "sent"
@@ -1409,6 +1667,15 @@ COLOURS = {
     "rgbw": "rgbw_color",
     "rgbww": "rgbww_color",
 }
+
+
+def target_name(hass: HomeAssistant, target: str) -> str:
+    """A target by the title of its integration entry; an entity, or several targets together, as they are."""
+    names = []
+    for part in target.split(" "):
+        entry = hass.config_entries.async_get_entry(part)
+        names.append(entry.title if entry else part)
+    return " ".join(names)
 
 
 def picture_of(state: State) -> dict[str, Any]:

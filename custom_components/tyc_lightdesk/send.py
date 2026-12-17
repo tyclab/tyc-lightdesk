@@ -22,6 +22,8 @@ Call = tuple[str, str, dict, dict | None]
 SENT = "sent"
 REFUSED = "refused"
 NO_ANSWER = "no answer"
+SHADOW = "shadow"
+"""Not sent: the lamps' room is in shadow. The engine counts it as shown, as if it had been sent."""
 LIMIT = 10.0
 """Seconds a call may take; a call that takes longer counts as no answer."""
 
@@ -29,7 +31,7 @@ LIMIT = 10.0
 @dataclass(frozen=True)
 class Answer:
     answer: str
-    """SENT, REFUSED or NO_ANSWER."""
+    """SENT, REFUSED, NO_ANSWER or SHADOW."""
     why: str | None = None
 
 

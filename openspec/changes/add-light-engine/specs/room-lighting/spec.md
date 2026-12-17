@@ -523,6 +523,26 @@ Met by: whoever writes a home's tables.
 - **THEN** the record holds the call the engine would send, and no stairs lamp gets a call from the engine
 - Proof: `tests/test_record.py`.
 
+#### Scenario: The stairs move and move back
+
+- **WHEN** the stairs leave shadow by a reload while a rule's wish lights them, and later go back into shadow
+- **THEN** the move sends nothing, the next wish's look goes out, and after the way back nothing goes out again
+- Proof: `tests/test_record.py`.
+
+#### Scenario: A look across a room in shadow
+
+- **WHEN** the library is in shadow and a rule wishes an action call for the show area, the library's shelf and the
+  atelier's board
+- **THEN** the call goes to neither lamp and is recorded in both rooms; once the library leaves shadow, it goes out
+- Proof: `tests/test_record.py`.
+
+#### Scenario: A press beside a call in shadow
+
+- **WHEN** a rule's wish would have switched the stairs off in shadow, and the stairs' dimmer is pressed and the
+  lamps report off
+- **THEN** the press takes no hold
+- Proof: `tests/test_record.py`.
+
 ### Requirement: A change from outside is seen, not routed
 
 A lamp changed by its bridge's own controls, an app, a stream or Home Assistant's lamp dialog SHALL keep its change.
