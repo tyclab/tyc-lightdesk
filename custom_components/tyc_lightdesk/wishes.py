@@ -33,6 +33,9 @@ class Wish:
     until: datetime | None = None
     condition: str | None = None
     """A template; the wish lasts while it renders true."""
+    keep_level: bool = False
+    kept: dict[str, int] = field(default_factory=dict)
+    """Per lamp, the brightness it had before this wish's look was first sent to it."""
     sent_to: set[str] = field(default_factory=set)
     """The lamps this wish's look was sent to."""
 
@@ -47,6 +50,8 @@ class Wish:
             "kind": self.kind,
             "until": self.until.isoformat() if self.until else None,
             "condition": self.condition,
+            "keep_level": self.keep_level,
+            "kept": self.kept,
             "sent_to": sorted(self.sent_to),
         }
 
@@ -63,6 +68,8 @@ class Wish:
             kind=data.get("kind", STANDING),
             until=dt_util.parse_datetime(until) if until else None,
             condition=data.get("condition"),
+            keep_level=data.get("keep_level", False),
+            kept=dict(data.get("kept", {})),
             sent_to=set(data.get("sent_to", [])),
         )
 
@@ -88,18 +95,23 @@ def why_not(tables: Tables, wish: Wish) -> str | None:
         return f"{wish.source!r} is no source"
     if wish.slot not in tables.sources[wish.source]:
         return f"source {wish.source} may not wish in slot {wish.slot}"
-    look = tables.looks.get(wish.look)
+    return look_misfits(tables, wish.look, wish.address)
+
+
+def look_misfits(tables: Tables, name: str, address: str) -> str | None:
+    """Why a look cannot go to an address, or None."""
+    look = tables.looks.get(name)
     if look is None:
-        return f"{wish.look!r} is no look"
-    if reason := tables.no_address(wish.address):
+        return f"{name!r} is no look"
+    if reason := tables.no_address(address):
         return reason
-    lamps = tables.lamps(wish.address)
+    lamps = tables.lamps(address)
     if look.lamps is not None:
         own = set(tables.lamps(look.lamps) or ())
         if not set(lamps) <= own:
-            return f"look {look.name} changes {look.lamps}, which does not hold all of {wish.address}"
+            return f"look {look.name} changes {look.lamps}, which does not hold all of {address}"
         if not splittable(look) and set(lamps) != own:
-            return f"look {look.name} goes out whole: its wish names all of {look.lamps}"
+            return f"look {look.name} goes out whole: its address is all of {look.lamps}"
     return None
 
 

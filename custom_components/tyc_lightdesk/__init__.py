@@ -20,7 +20,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .engine import BACKGROUND, LOGGER, STANDING, Lightdesk, Refused
+from .engine import ACTIONS, BACKGROUND, LOGGER, STANDING, Lightdesk, Refused
 from .tables import TablesError
 
 DOMAIN = "tyc_lightdesk"
@@ -36,6 +36,21 @@ WISH_SCHEMA = vol.Schema(
         vol.Optional("kind", default=STANDING): vol.In([STANDING, BACKGROUND]),
         vol.Optional("until"): cv.datetime,
         vol.Optional("while"): cv.template,
+        vol.Optional("keep_level", default=False): cv.boolean,
+    }
+)
+COMMAND_SCHEMA = vol.Schema(
+    {
+        vol.Required("action"): vol.In(ACTIONS),
+        vol.Required("address"): cv.string,
+        vol.Required("source"): cv.string,
+        vol.Optional("check"): vol.In(["lit", "none"]),
+        vol.Optional("limit", default=10): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
+        vol.Optional("step"): cv.string,
+        vol.Optional("direction"): vol.In(["up", "down"]),
+        vol.Optional("look"): cv.string,
+        vol.Optional("blinks", default=3): vol.All(vol.Coerce(int), vol.Range(min=1, max=20)),
+        vol.Optional("period", default=1.0): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=10)),
     }
 )
 RELEASE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
@@ -91,6 +106,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 kind=call.data["kind"],
                 until=dt_util.as_utc(until) if until is not None else None,
                 condition=condition.template if condition is not None else None,
+                keep_level=call.data["keep_level"],
             )
         except Refused as err:
             raise ServiceValidationError(f"Wish refused: {err}") from err
@@ -100,7 +116,15 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         released = await desk.async_release(call.data["id"])
         return {"result": "released" if released else "unknown id"}
 
+    async def command(call: ServiceCall) -> ServiceResponse:
+        try:
+            command_id = await desk.async_command(**call.data)
+        except Refused as err:
+            raise ServiceValidationError(f"Command refused: {err}") from err
+        return {"result": "queued", "id": command_id}
+
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "release", release, RELEASE_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "command", command, COMMAND_SCHEMA, SupportsResponse.OPTIONAL)
     return True

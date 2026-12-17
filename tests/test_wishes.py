@@ -86,7 +86,7 @@ class HandInTests(WishCase):
             ),
             "part of a look that goes out whole": (
                 {"look": "library_dusk", "address": "reading_corner"},
-                "look library_dusk goes out whole: its wish names all of library",
+                "look library_dusk goes out whole: its address is all of library",
             ),
             "an end that passed": ({"until": past}, "its end has passed"),
             "a condition that does not hold": (

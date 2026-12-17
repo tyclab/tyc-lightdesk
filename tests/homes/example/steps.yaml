@@ -1,0 +1,8 @@
+# Brightness steps: how much a step changes per technology, which lamps a step up reaches, how low a step down goes.
+steps:
+  quarter:
+    amount: 25%
+  knob:
+    amount: {hue: 8%, wled: 51, default: 10%}
+    up: all
+    floor: 0

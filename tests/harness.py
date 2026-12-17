@@ -165,8 +165,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.hass = await boot(second)
         self.calls = Calls(self.hass)
 
-    async def call(self, action: str, **data: Any) -> Any:
-        return await self.hass.services.async_call(DOMAIN, action, data, blocking=True, return_response=True)
+    async def call(self, service: str, /, **data: Any) -> Any:
+        return await self.hass.services.async_call(DOMAIN, service, data, blocking=True, return_response=True)
 
     def lamps(self, state: str = "off", **attributes: Any) -> None:
         for lamp in EXAMPLE_LAMPS:
