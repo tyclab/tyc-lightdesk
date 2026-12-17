@@ -17,7 +17,8 @@ stored, so a restart never sends it again.
 
 A hand is a row of the control table. A press is a new event of the row's control and kind; when the row's lamps
 report what the row causes, the press takes a hold: a wish of the row's source with an end that is stored, none while
-the row's room reads someone and the row's time after it read nobody.
+the row's room reads someone and the row's time after it read nobody. Where the control's bridge carries the press out,
+only a report after the press counts; where the engine does, its recall must have been sent to every target.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_utc_time,
     async_track_state_change_event,
+    async_track_state_report_event,
     async_track_template_result,
 )
 from homeassistant.helpers.start import async_at_started
@@ -108,6 +110,15 @@ class Part:
 
 
 @dataclass
+class Press:
+    """A press whose row the engine carries out: its hold waits until every part of its recall ran."""
+
+    row: Control
+    left: int
+    sent: bool = True
+
+
+@dataclass
 class Queue:
     """One target's queue: commands go ahead of sends."""
 
@@ -148,12 +159,14 @@ class Lightdesk:
         self.timers: dict[str, CALLBACK_TYPE] = {}
         """Per wish, the timer of its end."""
         self.watching: list[CALLBACK_TYPE] = []
-        self.since = dt_util.utcnow()
-        """When the engine began to watch the controls: an event older than that is no press."""
+        self.since: dict[str, datetime] = {}
+        """Per control, when the engine began to watch it: an event older than that is no press."""
         self.events: dict[str, str] = {}
         """Per control, the time of its last event."""
         self.waiting: dict[str, list[CALLBACK_TYPE]] = {}
         """Per row, a press that waits for its lamps' report."""
+        self.presses: dict[str, Press] = {}
+        """Per command id, the press whose recall it is."""
         self.uptime: dict[str, float] = {}
         """Per uptime sensor, its last number."""
         self.away: set[str] = set()
@@ -234,7 +247,6 @@ class Lightdesk:
         for wish in list(self.wishes.values()):
             if wish.id in self.wishes:
                 self._watch_end(wish)
-        self.since = dt_util.utcnow()
         self._watch()
         self._decide(self.dropped)
         self.dropped = []
@@ -305,9 +317,12 @@ class Lightdesk:
                 old.kept = {lamp: level for lamp, level in old.kept.items() if lamp not in lamps}
             ended.append(old)
         self.wishes[wish.id] = wish
+        # Lamps that show its look already count as shown, where it wins on them.
+        winning = decide(self.tables, self.wishes.values()).shows.get(wish.id, ())
         for lamp in shown:
-            self.shown[lamp] = wish.id
-            wish.sent_to.add(lamp)
+            if lamp in winning:
+                self.shown[lamp] = wish.id
+                wish.sent_to.add(lamp)
         if self.started:
             self._watch_end(wish)
         self._decide(ended)
@@ -343,12 +358,14 @@ class Lightdesk:
 
             @callback
             def presence_changed(event: Event[EventStateChangedData]) -> None:
-                self._presence(wish, event.data["new_state"])
+                if wish.id in self.wishes and self._presence(wish, event.data["new_state"]):
+                    self._arm(wish)
+                    self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
             cancels.append(async_track_state_change_event(self.hass, [wish.presence], presence_changed))
-            if wish.until is None:
-                # A hold without an end, also one kept over a start: it lasts until its room was clear for its time.
-                self._presence(wish, self.hass.states.get(wish.presence), save=False)
+            # Also over a start: a room that reads someone takes the end away, one clear the time to come keeps it,
+            # and a hold without an end lasts until its room was clear for its time.
+            self._presence(wish, self.hass.states.get(wish.presence))
         self._arm(wish)
         if wish.condition is not None:
             if not self._holds(wish.condition):
@@ -381,20 +398,18 @@ class Lightdesk:
 
             self.timers[wish.id] = async_track_point_in_utc_time(self.hass, time_ended, wish.until)
 
-    @callback
-    def _presence(self, wish: Wish, state: State | None, save: bool = True) -> None:
-        """A hold's room reads someone: no end. It reads nobody: the end is its time from now. No reading: no change."""
-        if wish.id not in self.wishes or state is None:
-            return
+    def _presence(self, wish: Wish, state: State | None) -> bool:
+        """A hold's room reads someone: no end. It reads nobody: the end is its time from now, unless one is to come.
+        No reading: no change. Answers whether the end changed."""
+        if state is None:
+            return False
         if state.state == STATE_ON and wish.until is not None:
             wish.until = None
         elif state.state == STATE_OFF and wish.until is None:
             wish.until = dt_util.utcnow() + timedelta(seconds=wish.clear)
         else:
-            return
-        self._arm(wish)
-        if save:
-            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+            return False
+        return True
 
     @callback
     def _end(self, wish_id: str, why: str) -> None:
@@ -620,11 +635,17 @@ class Lightdesk:
         if entities:
             self.watching.append(async_track_state_change_event(self.hass, entities, self._entity_changed))
         controls = sorted({row.event for row in self.tables.controls.values()})
-        self.events = {
-            control: state.state
-            for control in controls
-            if (state := self.hass.states.get(control)) and dt_util.parse_datetime(state.state)
-        }
+        # A control the tables keep keeps its watch's start and, where it shows no event now, its last event.
+        now = dt_util.utcnow()
+        self.since = {control: self.since.get(control, now) for control in controls}
+        events = self.events
+        self.events = {}
+        for control in controls:
+            state = self.hass.states.get(control)
+            if state is not None and dt_util.parse_datetime(state.state):
+                self.events[control] = state.state
+            elif control in events:
+                self.events[control] = events[control]
         if controls:
             self.watching.append(async_track_state_change_event(self.hass, controls, self._event_changed))
 
@@ -702,7 +723,7 @@ class Lightdesk:
             return
         last = self.events.get(control)
         self.events[control] = new.state
-        if old is None or new.state == last or stamp <= self.since:
+        if old is None or new.state == last or dt_util.as_utc(stamp) <= self.since[control]:
             return
         kind = new.attributes.get("event_type")
         for row in self.tables.controls.values():
@@ -723,25 +744,33 @@ class Lightdesk:
         """What the row causes: the engine sends it where the control's bridge does not. Then a hold, if the row
         takes one, once the lamps' report confirms it."""
         LOGGER.info("Press of %s%s", row.name, ", asked from elsewhere" if asked else "")
+        hold = row if row.presence is not None else None
         if asked or row.by == "engine":
-            self._queue_command(action="recall", address=row.lamps, source=row.source, look=row.look)
-        if row.presence is not None:
-            self._await_report(row)
+            self._queue_command(action="recall", address=row.lamps, source=row.source, look=row.look, press=hold)
+        elif hold is not None:
+            self._await_report(row, sent=False)
 
     @callback
-    def _await_report(self, row: Control) -> None:
+    def _await_report(self, row: Control, sent: bool) -> None:
+        """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
+        engine `sent` the row's recall, what they report now counts; where the control's bridge carries the press out,
+        only a report after the press does. A row's look that is not of values lights its lamps."""
         self._stop_waiting(row.name)
+        if self.tables.controls.get(row.name) != row:
+            LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
+            return
         lamps = self.tables.lamps(row.lamps)
         look = self.tables.looks[row.look]
         wanted = STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
 
         @callback
         def report(*_: Any) -> None:
-            seen = [lamp for lamp in lamps if reachable(self.hass, lamp)]
-            if not seen or any(self.hass.states.get(lamp).state != wanted for lamp in seen):
+            states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
+            if not states or any(state.state != wanted for state in states):
                 return
             self._stop_waiting(row.name)
-            self.hass.async_create_task(self._hold(row, tuple(seen)), "tyc_lightdesk hold", eager_start=False)
+            seen = tuple(state.entity_id for state in states)
+            self.hass.async_create_task(self._hold(row, seen), "tyc_lightdesk hold", eager_start=False)
 
         @callback
         def expired(_now: datetime) -> None:
@@ -750,9 +779,11 @@ class Lightdesk:
 
         self.waiting[row.name] = [
             async_track_state_change_event(self.hass, lamps, report),
+            async_track_state_report_event(self.hass, lamps, report),
             async_call_later(self.hass, CONFIRM, expired),
         ]
-        report()
+        if sent:
+            report()
 
     @callback
     def _stop_waiting(self, name: str) -> None:
@@ -760,6 +791,11 @@ class Lightdesk:
             cancel()
 
     async def _hold(self, row: Control, lamps: tuple[str, ...]) -> None:
+        """A reload since the report may have changed the row or its lamps."""
+        if self.tables.controls.get(row.name) != row:
+            LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
+            return
+        lamps = tuple(lamp for lamp in lamps if lamp in (self.tables.lamps(row.lamps) or ()))
         try:
             wish_id = await self.async_wish(
                 slot=row.slot,
@@ -821,7 +857,9 @@ class Lightdesk:
         look: str | None = None,
         blinks: int = 3,
         period: float = 1.0,
+        press: Control | None = None,
     ) -> str:
+        """`press`: the row whose hold waits for the recall."""
         command = Command(
             id=ulid_now(),
             action=action,
@@ -837,15 +875,16 @@ class Lightdesk:
         )
         lamps = self.tables.lamps(address)
         toggle: dict[str, bool] = {}
+        parts: dict[str, list[str] | tuple[str, ...]] = {}
         if action == "recall" and (entity := entity_of(self.tables.looks[look])):
-            self._put(target_of(self.hass, entity), Part(command, lamps, toggle))
-            return command.id
-        if action == "recall" and self.tables.looks[look].kind == "actions":
-            self._put(self._target(self.tables.looks[look], lamps), Part(command, lamps, toggle))
-            return command.id
-        parts: dict[str, list[str]] = {}
-        for lamp in lamps:
-            parts.setdefault(target_of(self.hass, lamp), []).append(lamp)
+            parts[target_of(self.hass, entity)] = lamps
+        elif action == "recall" and self.tables.looks[look].kind == "actions":
+            parts[self._target(self.tables.looks[look], lamps)] = lamps
+        else:
+            for lamp in lamps:
+                parts.setdefault(target_of(self.hass, lamp), []).append(lamp)
+        if press is not None:
+            self.presses[command.id] = Press(press, len(parts))
         for target, mine in parts.items():
             self._put(target, Part(command, tuple(mine), toggle))
         return command.id
@@ -871,12 +910,34 @@ class Lightdesk:
 
     async def _run(self, target: str, part: Part) -> None:
         """A command's part leaves its queue: sent once if the command still applies, otherwise dropped, or expired
-        past its limit."""
+        past its limit. A press's recall that was sent in every part lets its hold wait for the lamps' report."""
+        sent = False
+        try:
+            sent = await self._run_part(target, part)
+        finally:
+            self._ran(part.command.id, sent)
+
+    @callback
+    def _ran(self, command_id: str, sent: bool) -> None:
+        if (press := self.presses.get(command_id)) is None:
+            return
+        press.left -= 1
+        press.sent = press.sent and sent
+        if press.left:
+            return
+        del self.presses[command_id]
+        if press.sent:
+            self._await_report(press.row, sent=True)
+        else:
+            LOGGER.info("Press of %s takes no hold: its recall was not sent", press.row.name)
+
+    async def _run_part(self, target: str, part: Part) -> bool:
+        """Answers whether the part was sent."""
         command = part.command
         what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
             LOGGER.info("%s expired: its time limit passed (part for %s)", what, target)
-            return
+            return False
         why = None
         free: tuple[str, ...] = ()
         if reason := self._command_misfits(
@@ -908,10 +969,10 @@ class Lightdesk:
                 why = f"Home Assistant cannot reach {entity}"
         if why:
             LOGGER.info("%s dropped: %s (part for %s)", what, why, target)
-            return
+            return False
         if command.action == "signal":
             LOGGER.info("%s %s (part for %s)", what, await self._signal(target, command, lamps), target)
-            return
+            return False
         if command.action == "step":
             calls = self._step(command, lamps)
         elif command.action == "toggle":
@@ -926,10 +987,12 @@ class Lightdesk:
             # Its calls are made each, so that a lamp that refuses keeps no other from its look; action calls in order.
             answer = await self._send_look_to(target, look, lamps, each=look.kind != "actions")
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
-            return
+            return answer.answer == SENT
         if calls:
             answer = await self._send(target, calls, each=True)
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
+            return answer.answer == SENT
+        return False
 
     def _below(self, command: Command, lamps: tuple[str, ...]) -> tuple[str, ...]:
         """The lamps a command acts on: those where no wish of a slot above its source's highest slot wins, unless

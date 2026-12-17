@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -235,10 +236,22 @@ def _control_entity(value: Any) -> str:
     return entity_id
 
 
+def _text(value: Any) -> str:
+    if isinstance(value, bool):
+        raise vol.Invalid(f"{value!r} is no text: YAML reads on, off, yes and no as true or false; quote it")
+    return cv.string(value)
+
+
+def _above_zero(value: timedelta) -> timedelta:
+    if value <= timedelta(0):
+        raise vol.Invalid("a room's clear time is above zero")
+    return value
+
+
 CONTROL = vol.Schema(
     {
         vol.Required("event"): _control_entity,
-        vol.Required("press"): cv.string,
+        vol.Required("press"): _text,
         vol.Required("look"): cv.string,
         vol.Required("lamps"): cv.string,
         vol.Required("source"): cv.string,
@@ -248,7 +261,7 @@ CONTROL = vol.Schema(
         vol.Optional("hold"): vol.Schema(
             {
                 vol.Required("presence"): _entity("binary_sensor"),
-                vol.Required("clear"): cv.positive_time_period,
+                vol.Required("clear"): vol.All(cv.positive_time_period, _above_zero),
             }
         ),
     }

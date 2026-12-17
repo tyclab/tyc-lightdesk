@@ -279,6 +279,17 @@ MISTAKES = {
         "more.yaml: controls.stairs_up.hold.presence: Entity ID 'sensor.stairs_presence' does not belong to domain "
         "'binary_sensor'",
     ),
+    "a press that YAML reads as true or false": (
+        "more.yaml",
+        control(press="off"),
+        "more.yaml: controls.stairs_up.press: False is no text: YAML reads on, off, yes and no as true or false; "
+        "quote it",
+    ),
+    "a hold whose room is clear at once": (
+        "more.yaml",
+        control(hold="{presence: binary_sensor.stairs_presence, clear: 0}"),
+        "more.yaml: controls.stairs_up.hold.clear: a room's clear time is above zero",
+    ),
     "a file that is no mapping": (
         "more.yaml",
         "- rooms\n",

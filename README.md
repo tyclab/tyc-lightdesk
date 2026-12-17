@@ -189,8 +189,9 @@ and the last good tables stay. Among the checks:
 - an action call names its action under `action`, not by a template, and its templates compile;
 - a step names at least one amount, its amounts are amounts and its technologies names;
 - an uptime row's address is a room or a set, and its sensor a `sensor` entity;
-- a control is an `event` entity, never a sensor; a press stands in one row; a row's look, lamps, source and slot
-  could be a wish, and its hold's presence is a `binary_sensor`.
+- a control is an `event` entity, never a sensor; a press is text, not true or false, and stands in one row; a
+  row's look, lamps, source and slot could be a wish, and its hold's presence is a `binary_sensor` and its clear time
+  above zero.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
 while Home Assistant runs. It is checked at each send (see [Sending](#sending)).
@@ -303,15 +304,24 @@ wait on its target, so that a press is not kept behind a run of sends to many la
 
 A hand is a row of the control table. A press is a new event of the row's control and kind. No press is: the state
 an event entity gets when Home Assistant starts, an event given back after the control was unavailable, an event from
-before the engine watched, and the same event again. The first new event after the control was unavailable is a press.
+before the engine watched the control (a control a reload adds is watched from the reload), and the same event again,
+also across a reload. The first new event after the control was unavailable is a press. An event's time without a
+time zone is read in Home Assistant's.
 A sensor is never a hand, and neither is a lamp that an app or a slider changes.
 
 At a press the engine sends the row's look as a recall where the row says `by: engine`; where the control's bridge
 carries the press out itself, the engine sends nothing. When the row takes a hold, the engine waits up to 5 seconds
 for the lamps' report: when every lamp it can reach reports off for a look of values that switch off, or on for any
-other look, the hold starts. A hold is a wish of the row's source in the row's slot, for the row's look on the row's
-lamps; the lamps that reported it count as showing it, so nothing is sent to them. A press that the lamps do not
-confirm in time, such as a short press with which the bridge steps to its next scene, takes no hold.
+other look, the hold starts. Where the bridge carries the press out, only a report after the press counts, also one
+of what a lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits
+until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
+hold is a wish of the row's source in the row's slot, for the row's look on the row's lamps; the lamps that reported
+it count as showing it where the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm
+in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload that changes
+the row meanwhile ends the wait.
+
+A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
+that lights its lamps.
 
 A card asks a row's press with `tyc_lightdesk.press`, where the row says `card: true`. It counts as a press of the
 control: the engine sends the row's look, and the press takes the same hold.
@@ -324,8 +334,9 @@ data:
 
 A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
 reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as
-unavailable, changes nothing. At a start, a hold whose end passed is over, a hold whose end is to come keeps it, and a
-hold without an end reads the room: someone, and it goes on; nobody, and it ends `clear` after the start.
+unavailable, changes nothing. At a start, a hold whose end passed is over, and every other hold reads the room:
+someone, and it has no end; nobody, and a hold whose end is to come keeps it, while a hold without an end ends `clear`
+after the start.
 
 ## Requirements and tests
 
