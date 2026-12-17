@@ -1,31 +1,42 @@
-"""The engine: the tables, the wishes, the store, and the queue through which every send goes out.
+"""The engine: the tables, the wishes, the store, and the queues through which every send goes out.
 
 The store is written at every change, so that a kill of Home Assistant keeps what was handed in. Nothing is sent
 before Home Assistant has started: then each wish's condition is read, and every lamp whose winner differs from the
-wish last sent to it gets the winner's look. A queued send is checked when it leaves the queue: it goes only to the
-lamps on which its wish still wins.
+wish last sent to it gets the winner's look.
 
-A command (a step, a toggle, a recall or a signal) waits in the same queue. It is checked when it leaves the queue,
-sent once if it still applies, and otherwise dropped; it is not stored, so a restart never sends it again.
+Each target (a bridge, a board; see `send.py`) has its own queue, worked off by its own task, so that a target that
+does not answer costs no other its call; a send to several targets together waits for each of their turns. A queued
+send is checked when it leaves its queue: it goes only to the lamps on which its wish still wins and that Home
+Assistant can reach. Its answer is read and recorded per target; a lamp counts as shown only when the send was answered
+as sent. A lamp Home Assistant cannot reach is not due; when it comes back from unavailable, or its uptime falls, it
+gets the look that wins on it then. A scene or a select that comes back lets the looks that waited for it go out.
+
+A command (a step, a toggle, a recall or a signal) is split by target and waits in the same queues, ahead of the
+sends there. It is checked when it leaves a queue, sent once if it still applies, and otherwise dropped; it is not
+stored, so a restart never sends it again.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections import deque
-from dataclasses import dataclass
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import TemplateError
+from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     TrackTemplate,
     TrackTemplateResult,
     async_track_point_in_utc_time,
+    async_track_state_change_event,
     async_track_template_result,
 )
 from homeassistant.helpers.start import async_at_started
@@ -34,9 +45,9 @@ from homeassistant.helpers.template import Template, result_as_boolean
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
-from .send import Call, async_send, calls_for
-from .tables import ACTIONS, Tables, check, read_folder
-from .wishes import BACKGROUND, STANDING, Decision, Wish, decide, look_misfits, splittable, why_not
+from .send import REFUSED, SENT, Answer, Call, async_send, calls_for, describe, entity_of, gone, reachable, target_of
+from .tables import ACTIONS, Look, Tables, check, read_folder
+from .wishes import BACKGROUND, STANDING, Decision, Wish, decide, look_misfits, why_not
 
 LOGGER = logging.getLogger(__package__)
 STORE_VERSION = 1
@@ -79,6 +90,35 @@ class Command:
     period: float = 1.0
 
 
+@dataclass(frozen=True)
+class Part:
+    """The share of a command that goes to one target."""
+
+    command: Command
+    lamps: tuple[str, ...]
+    toggle: dict[str, bool]
+    """Shared by a command's parts: whether its lamps were lit when its first part left its queue."""
+
+
+@dataclass
+class Queue:
+    """One target's queue: commands go ahead of sends."""
+
+    commands: deque[Part] = field(default_factory=deque)
+    sends: deque[LookSend | LevelSend] = field(default_factory=deque)
+    task: asyncio.Task | None = None
+
+
+@dataclass(frozen=True)
+class Record:
+    """A target's last send: when, what, and its answer."""
+
+    time: datetime
+    calls: tuple[str, ...]
+    answer: str
+    why: str | None
+
+
 class Lightdesk:
     def __init__(self, hass: HomeAssistant, folder: Path) -> None:
         self.hass = hass
@@ -91,10 +131,22 @@ class Lightdesk:
         self.decision = Decision({}, {}, {})
         self.started = False
         self.store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY)
-        self.queue: deque[LookSend | LevelSend | Command] = deque()
+        self.queues: dict[str, Queue] = {}
         self.queued: set[tuple[str, str]] = set()
-        self.draining: asyncio.Task | None = None
+        self.sent: dict[str, Record] = {}
+        """Per target, its last send."""
+        self.gone: dict[str, str] = {}
+        """Per wish, what of its look Home Assistant no longer has."""
         self.ends: dict[str, list[CALLBACK_TYPE]] = {}
+        self.watching: list[CALLBACK_TYPE] = []
+        self.uptime: dict[str, float] = {}
+        """Per uptime sensor, its last number."""
+        self.away: set[str] = set()
+        """Lamps that went unavailable, not by a start of their integration: they get their look again when back."""
+        self.levels: dict[str, tuple[int, str | None]] = {}
+        """Per lamp, a kept level and the wish whose look it waits for, until that look is shown."""
+        self.turns: dict[str, asyncio.Lock] = {}
+        """Per target, its turn: held by the send that runs on it."""
         self.dropped: list[Wish] = []
         """Wishes dropped at the setup, whose kept levels go back once Home Assistant has started."""
 
@@ -126,6 +178,8 @@ class Lightdesk:
             if reason := why_not(tables, wish):
                 LOGGER.info("Wish %s of %s dropped by the reload: %s", wish.id, wish.source, reason)
                 dropped.append(self._remove(wish.id))
+        if self.started:
+            self._watch_lamps()
         self._decide(dropped)
         await self._save()
 
@@ -165,8 +219,11 @@ class Lightdesk:
         for wish in list(self.wishes.values()):
             if wish.id in self.wishes:
                 self._watch_end(wish)
+        self._watch_lamps()
         self._decide(self.dropped)
         self.dropped = []
+        for target, queue in self.queues.items():
+            self._kick(target, queue)
         await self._save()
 
     def _data(self) -> dict[str, Any]:
@@ -242,6 +299,7 @@ class Lightdesk:
         for cancel in self.ends.pop(wish_id, []):
             cancel()
         self.queued = {(wish, lamp) for wish, lamp in self.queued if wish != wish_id}
+        self.gone.pop(wish_id, None)
         return self.wishes.pop(wish_id)
 
     def _holds(self, condition: str) -> bool:
@@ -304,18 +362,23 @@ class Lightdesk:
         for wish_id, lamps in self.decision.shows.items():
             wish = self.wishes[wish_id]
             look = self.tables.looks[wish.look]
-            due = tuple(lamp for lamp in lamps if self.shown.get(lamp) != wish_id)
+            # A lamp Home Assistant cannot reach is not due: it gets the look when it comes back.
+            due = tuple(lamp for lamp in lamps if self.shown.get(lamp) != wish_id and reachable(self.hass, lamp))
             if not look.again:
                 due = tuple(lamp for lamp in due if lamp not in wish.sent_to)
-            if not splittable(look):
+            if look.kind != "values":
                 # Goes out whole, once: a queued send of it is checked again when it leaves the queue.
                 due = lamps if due and not any((wish_id, lamp) in self.queued for lamp in lamps) else ()
             else:
                 due = tuple(lamp for lamp in due if (wish_id, lamp) not in self.queued)
             if not due:
                 continue
-            self.queue.append(LookSend(wish_id, due))
             self.queued.update((wish_id, lamp) for lamp in due)
+            if look.kind == "values":
+                for lamp in due:
+                    self._put(target_of(self.hass, lamp), LookSend(wish_id, (lamp,)))
+            else:
+                self._put(self._target(look, due), LookSend(wish_id, due))
         for wish in ended or ():
             for lamp, level in list(wish.kept.items()):
                 if self.shown.get(lamp) != wish.id:
@@ -323,65 +386,239 @@ class Lightdesk:
                 del wish.kept[lamp]
                 after = self.decision.winners.get(lamp)
                 if after is None or self.tables.looks[self.wishes[after].look].kind != "values":
-                    self.queue.append(LevelSend(lamp, level, after))
-        self._kick()
+                    self.levels[lamp] = (level, after)
+                    self._give_level(lamp)
 
     @callback
-    def _kick(self) -> None:
-        if self.started and self.queue and (self.draining is None or self.draining.done()):
-            self.draining = self.hass.async_create_task(self._drain(), "tyc_lightdesk queue", eager_start=False)
+    def _give_level(self, lamp: str) -> None:
+        """A kept level goes to its lamp's queue once the look it waits for is shown: that look may go out on another
+        target's queue."""
+        level, after = self.levels[lamp]
+        if after is None or self.shown.get(lamp) == after:
+            del self.levels[lamp]
+            self._put(target_of(self.hass, lamp), LevelSend(lamp, level, after))
 
-    async def _drain(self) -> None:
-        while self.queue:
-            item = self.queue.popleft()
+    def _target(self, look: Look, lamps: tuple[str, ...]) -> str:
+        """The queue of a look that goes out whole: its scene's or preset's target, or its lamps' targets together."""
+        if entity := entity_of(look):
+            return target_of(self.hass, entity)
+        return " ".join(sorted({target_of(self.hass, lamp) for lamp in lamps}))
+
+    @callback
+    def _put(self, target: str, item: LookSend | LevelSend | Part) -> None:
+        queue = self.queues.setdefault(target, Queue())
+        if isinstance(item, Part):
+            queue.commands.append(item)
+        else:
+            queue.sends.append(item)
+        self._kick(target, queue)
+
+    @callback
+    def _kick(self, target: str, queue: Queue) -> None:
+        if self.started and (queue.commands or queue.sends) and (queue.task is None or queue.task.done()):
+            queue.task = self.hass.async_create_task(
+                self._drain(target, queue), f"tyc_lightdesk queue {target}", eager_start=False
+            )
+
+    async def _drain(self, target: str, queue: Queue) -> None:
+        while queue.commands or queue.sends:
+            item = queue.commands.popleft() if queue.commands else queue.sends.popleft()
             try:
-                if isinstance(item, LookSend):
-                    await self._send_look(item)
-                elif isinstance(item, LevelSend):
-                    await self._send_level(item)
-                else:
-                    await self._run(item)
+                async with self._turn(target):
+                    if isinstance(item, LookSend):
+                        await self._send_look(target, item)
+                    elif isinstance(item, LevelSend):
+                        await self._send_level(target, item)
+                    else:
+                        await self._run(target, item)
             except Exception:
-                LOGGER.exception("Send %s failed", item)
+                LOGGER.exception("Send %s to %s failed", item, target)
 
-    async def _send_look(self, item: LookSend) -> None:
-        """A send counts as queued until it is done, so that no decision meanwhile queues it again."""
+    @asynccontextmanager
+    async def _turn(self, target: str):
+        """Hold the turn of each target a queue sends to: a send to several targets together waits until it has all
+        of theirs, so that no send to one of them overtakes it."""
+        async with AsyncExitStack() as stack:
+            for part in sorted(target.split(" ")):
+                await stack.enter_async_context(self.turns.setdefault(part, asyncio.Lock()))
+            yield
+
+    async def _send(self, target: str, calls: list[Call], each: bool = False) -> Answer:
+        """Send, and record the answer as the target's last send."""
+        return self._record(target, calls, await async_send(self.hass, calls, each))
+
+    async def _send_look_to(self, target: str, look: Look, lamps: tuple[str, ...], each: bool = False) -> Answer:
+        """Send a look: a template in its action calls that cannot be rendered now refuses the send."""
         try:
-            await self._send_look_now(item)
+            calls = calls_for(self.hass, look, lamps)
+        except HomeAssistantError as err:
+            # Home Assistant names the template's own error as the cause.
+            return self._record(target, [], Answer(REFUSED, f"look {look.name}: {err.__cause__ or err}"))
+        return await self._send(target, calls, each)
+
+    def _record(self, target: str, calls: list[Call], answer: Answer) -> Answer:
+        self.sent[target] = Record(dt_util.utcnow(), describe(calls), answer.answer, answer.why)
+        if answer.answer != SENT:
+            LOGGER.warning("Send to %s %s: %s", target, answer.answer, answer.why)
+        return answer
+
+    async def _send_look(self, target: str, item: LookSend) -> None:
+        """A send counts as queued until it is done, so that no decision meanwhile queues it again. Then the engine
+        decides again: the wish may have ended or lost while its look was on the way, or a lamp came back; an end
+        gives back the levels it kept."""
+        try:
+            wish = await self._send_look_now(target, item)
         finally:
             self.queued -= {(item.wish, lamp) for lamp in item.lamps}
+        if wish is not None:
+            self._decide(None if wish.id in self.wishes else [wish])
+            await self._save()
 
-    async def _send_look_now(self, item: LookSend) -> None:
+    async def _send_look_now(self, target: str, item: LookSend) -> Wish | None:
+        """Answers the wish whose look was sent."""
         wish = self.wishes.get(item.wish)
         showing = self.decision.shows.get(item.wish, ())
         lamps = tuple(lamp for lamp in item.lamps if lamp in showing)
         if wish is None or not lamps:
-            return
+            return None
         look = self.tables.looks[wish.look]
-        if not splittable(look):
+        if reason := gone(self.hass, look):
+            if self.gone.get(wish.id) != reason:
+                LOGGER.warning("Look %s of %s is gone, nothing is sent: %s", look.name, wish.source, reason)
+            self.gone[wish.id] = reason
+            return None
+        self.gone.pop(wish.id, None)
+        if look.kind != "values":
             lamps = showing
+            if (entity := entity_of(look)) and not reachable(self.hass, entity):
+                return None
+        # A lamp Home Assistant cannot reach gets the look when it comes back.
+        lamps = tuple(lamp for lamp in lamps if reachable(self.hass, lamp))
+        if not lamps:
+            return None
         if wish.keep_level:
             for lamp in lamps:
                 state = self.hass.states.get(lamp)
                 if lamp not in wish.kept and state and state.state == "on" and state.attributes.get("brightness"):
                     wish.kept[lamp] = int(state.attributes["brightness"])
-        await async_send(self.hass, calls_for(self.hass, look, lamps))
+        answer = await self._send_look_to(target, look, lamps)
+        if answer.answer != SENT:
+            return None
         for lamp in lamps:
             self.shown[lamp] = wish.id
-        wish.sent_to.update(lamps)
-        # The wish may have ended or lost while its look was on the way: the winner's look goes out again, and an
-        # end gives back the levels it kept.
-        self._decide(None if wish.id in self.wishes else [wish])
-        await self._save()
+            if lamp in self.levels:
+                self._give_level(lamp)
+        # A look that goes out whole went out once for all its lamps, also those Home Assistant could not reach.
+        wish.sent_to.update(lamps if look.kind == "values" else showing)
+        return wish
 
-    async def _send_level(self, item: LevelSend) -> None:
-        """A kept level goes out if the lamp is lit and nothing but the expected winner was sent to it since."""
+    async def _send_level(self, target: str, item: LevelSend) -> None:
+        """A kept level goes out if the lamp is still in the tables and lit, and nothing but the expected winner was
+        sent to it since. A lamp that reports lit only after this turn (after a wish for off, a scene that lights it)
+        gets no level."""
+        if all(item.lamp not in lamps for lamps in self.tables.rooms.values()):
+            return
         state = self.hass.states.get(item.lamp)
         if state is None or state.state != "on" or self.decision.winners.get(item.lamp) != item.after:
             return
         if item.after is not None and self.shown.get(item.lamp) != item.after:
             return
-        await async_send(self.hass, [("light", "turn_on", {"brightness": item.level}, {"entity_id": [item.lamp]})])
+        await self._send(target, [("light", "turn_on", {"brightness": item.level}, {"entity_id": [item.lamp]})])
+
+    # Lamps that come back
+
+    @callback
+    def _watch_lamps(self) -> None:
+        """Watch the tables' lamps for a return from unavailable, their uptime sensors for a fall, and the scenes and
+        selects of the looks for a return."""
+        for cancel in self.watching:
+            cancel()
+        lamps = sorted({lamp for room in self.tables.rooms.values() for lamp in room})
+        self.watching = [async_track_state_change_event(self.hass, lamps, self._lamp_changed)]
+        self.away = {
+            lamp
+            for lamp in lamps
+            if lamp in self.away
+            or (state := self.hass.states.get(lamp))
+            and state.state == STATE_UNAVAILABLE
+            and not state.attributes.get(ATTR_RESTORED)
+        }
+        sensors = sorted(set(self.tables.uptimes.values()))
+        # A sensor that reads no number now keeps its last: a reboot while it was unavailable shows in its next.
+        last = self.uptime
+        self.uptime = {}
+        for sensor in sensors:
+            value = self._number(sensor)
+            if value is None:
+                value = last.get(sensor)
+            if value is not None:
+                self.uptime[sensor] = value
+        if sensors:
+            self.watching.append(async_track_state_change_event(self.hass, sensors, self._uptime_changed))
+        entities = sorted({entity for look in self.tables.looks.values() if (entity := entity_of(look))})
+        if entities:
+            self.watching.append(async_track_state_change_event(self.hass, entities, self._entity_changed))
+
+    def _number(self, entity_id: str) -> float | None:
+        state = self.hass.states.get(entity_id)
+        try:
+            value = float(state.state) if state else None
+        except ValueError:
+            return None
+        return value if value is not None and math.isfinite(value) else None
+
+    @callback
+    def _lamp_changed(self, event: Event[EventStateChangedData]) -> None:
+        """A lamp that was unavailable reports again: it gets the look that wins on it. Not again where its
+        integration only started (its state was restored): it still shows its look, and a wish that came meanwhile
+        goes out."""
+        lamp, old, new = event.data["entity_id"], event.data["old_state"], event.data["new_state"]
+        if new is None or new.state == STATE_UNKNOWN:
+            return
+        if new.state == STATE_UNAVAILABLE:
+            if not new.attributes.get(ATTR_RESTORED):
+                self.away.add(lamp)
+            return
+        if lamp in self.away:
+            self.away.discard(lamp)
+            self._back((lamp,), "came back")
+        elif old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._decide()
+
+    @callback
+    def _entity_changed(self, event: Event[EventStateChangedData]) -> None:
+        """A look's scene or select that comes, or comes back, or changes while a look is gone: the looks that waited
+        for it go out."""
+        old = event.data["old_state"]
+        if old is None or old.state == STATE_UNAVAILABLE or self.gone:
+            self._decide()
+
+    @callback
+    def _uptime_changed(self, event: Event[EventStateChangedData]) -> None:
+        """An uptime that falls is a reboot; a reading that is no number is passed over and keeps the last."""
+        sensor = event.data["entity_id"]
+        value = self._number(sensor)
+        if value is None:
+            return
+        last = self.uptime.get(sensor)
+        self.uptime[sensor] = value
+        if last is not None and value < last:
+            lamps = {
+                lamp
+                for address, uptime in self.tables.uptimes.items()
+                if uptime == sensor
+                for lamp in self.tables.lamps(address) or ()
+            }
+            self._back(tuple(sorted(lamps)), "rebooted")
+
+    @callback
+    def _back(self, lamps: tuple[str, ...], why: str) -> None:
+        """The lamps show what they were sent no more: each gets the look that wins on it now, if it may go again."""
+        shown = [lamp for lamp in lamps if self.shown.pop(lamp, None) is not None]
+        if shown:
+            LOGGER.info("%s %s: the winners' looks go out again", ", ".join(shown), why)
+            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+        self._decide()
 
     # Commands
 
@@ -399,7 +636,7 @@ class Lightdesk:
         blinks: int = 3,
         period: float = 1.0,
     ) -> str:
-        """Queue a command and answer with its id, or refuse it with the reason."""
+        """Queue a command, split by target, and answer with its id; or refuse it with the reason."""
         if reason := self._command_misfits(action, address, source, step, direction, look):
             raise Refused(reason)
         command = Command(
@@ -415,8 +652,19 @@ class Lightdesk:
             blinks=blinks,
             period=period,
         )
-        self.queue.append(command)
-        self._kick()
+        lamps = self.tables.lamps(address)
+        toggle: dict[str, bool] = {}
+        if action == "recall" and (entity := entity_of(self.tables.looks[look])):
+            self._put(target_of(self.hass, entity), Part(command, lamps, toggle))
+            return command.id
+        if action == "recall" and self.tables.looks[look].kind == "actions":
+            self._put(self._target(self.tables.looks[look], lamps), Part(command, lamps, toggle))
+            return command.id
+        parts: dict[str, list[str]] = {}
+        for lamp in lamps:
+            parts.setdefault(target_of(self.hass, lamp), []).append(lamp)
+        for target, mine in parts.items():
+            self._put(target, Part(command, tuple(mine), toggle))
         return command.id
 
     def _command_misfits(
@@ -438,46 +686,67 @@ class Lightdesk:
             return look_misfits(tables, look, address) if look else "a recall names its look"
         return None
 
-    async def _run(self, command: Command) -> None:
-        """A command leaves the queue: sent once if it still applies, otherwise dropped, or expired past its limit."""
+    async def _run(self, target: str, part: Part) -> None:
+        """A command's part leaves its queue: sent once if the command still applies, otherwise dropped, or expired
+        past its limit."""
+        command = part.command
         what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
-            LOGGER.info("%s expired: its time limit passed", what)
+            LOGGER.info("%s expired: its time limit passed (part for %s)", what, target)
             return
         why = None
-        lamps = ()
+        free: tuple[str, ...] = ()
         if reason := self._command_misfits(
             command.action, command.address, command.source, command.step, command.direction, command.look
         ):
             why = reason
         else:
             every = self.tables.lamps(command.address)
-            lamps = self._below(command, every)
-            if not lamps:
+            free = self._below(command, every)
+            whole = command.action == "recall" and self.tables.looks[command.look].kind != "values"
+            if not free:
                 why = f"a higher slot holds every lamp of {command.address}"
-            elif command.action == "recall" and lamps != every and not splittable(self.tables.looks[command.look]):
+            elif whole and free != every:
                 why = f"look {command.look} goes out whole and a higher slot holds part of {command.address}"
-            elif command.check == "lit" and not self._lit(lamps):
+            elif command.check == "lit" and not self._lit(free):
                 why = f"no lamp of {command.address} is lit"
+        lamps = tuple(lamp for lamp in part.lamps if lamp in free)
+        if not why and not lamps:
+            why = "a higher slot holds its lamps"
+        look = self.tables.looks.get(command.look) if command.action == "recall" else None
+        if not why:
+            # As for a wish: a look that is gone, or that Home Assistant cannot reach, is not sent.
+            lamps = tuple(lamp for lamp in lamps if reachable(self.hass, lamp))
+            if not lamps:
+                why = "Home Assistant cannot reach its lamps"
+            elif look and (reason := gone(self.hass, look)):
+                why = f"look {look.name} is gone: {reason}"
+            elif look and (entity := entity_of(look)) and not reachable(self.hass, entity):
+                why = f"Home Assistant cannot reach {entity}"
         if why:
-            LOGGER.info("%s dropped: %s", what, why)
+            LOGGER.info("%s dropped: %s (part for %s)", what, why, target)
             return
         if command.action == "signal":
-            LOGGER.info("%s %s", what, await self._signal(command, lamps))
+            LOGGER.info("%s %s (part for %s)", what, await self._signal(target, command, lamps), target)
             return
-        LOGGER.info("%s sent", what)
         if command.action == "step":
             calls = self._step(command, lamps)
         elif command.action == "toggle":
-            lit = self._lit(lamps)
-            calls = (
-                [("light", "turn_off", {}, {"entity_id": list(lit)})]
-                if lit
-                else [("light", "turn_on", {}, {"entity_id": list(lamps)})]
-            )
+            if "lit" not in part.toggle:
+                part.toggle["lit"] = bool(self._lit(free))
+            if part.toggle["lit"]:
+                lit = self._lit(lamps)
+                calls = [("light", "turn_off", {}, {"entity_id": list(lit)})] if lit else []
+            else:
+                calls = [("light", "turn_on", {}, {"entity_id": list(lamps)})]
         else:
-            calls = calls_for(self.hass, self.tables.looks[command.look], lamps)
-        await async_send(self.hass, calls)
+            # Its calls are made each, so that a lamp that refuses keeps no other from its look; action calls in order.
+            answer = await self._send_look_to(target, look, lamps, each=look.kind != "actions")
+            LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
+            return
+        if calls:
+            answer = await self._send(target, calls, each=True)
+            LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
 
     def _below(self, command: Command, lamps: tuple[str, ...]) -> tuple[str, ...]:
         """The lamps a command acts on: those where no wish of a slot above its source's highest slot wins, unless
@@ -515,7 +784,7 @@ class Lightdesk:
             for level, group in levels.items()
         ]
 
-    async def _signal(self, command: Command, lamps: tuple[str, ...]) -> str:
+    async def _signal(self, target: str, command: Command, lamps: tuple[str, ...]) -> str:
         """Blink against what each lamp shows, then give it back what it showed: no wish and no hold. A higher slot
         that takes one of the lamps meanwhile ends the blinking; its look goes out. Answers what became of it."""
         before = {
@@ -540,7 +809,9 @@ class Lightdesk:
             for calls in (flash, restore):
                 if self._below(command, lamps) != lamps:
                     return "stopped: a higher slot took one of its lamps"
-                await async_send(self.hass, calls)
+                answer = await self._send(target, calls)
+                if answer.answer != SENT:
+                    return f"stopped: {answer.answer}"
                 await asyncio.sleep(command.period / 2)
         return "sent"
 

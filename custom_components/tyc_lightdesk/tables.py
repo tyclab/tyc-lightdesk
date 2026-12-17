@@ -1,9 +1,9 @@
 """A home's tables: read from one folder and checked whole.
 
 Every `*.yaml` file directly in the folder is read, in name order. Each holds sections (rooms, sets, slots, sources,
-looks, steps); a section may be split over files, a name may stand in one file only, and `slots` in one file. The tables
-are refused whole, with every reason, if any check fails. Whether a scene, a select or an action exists in Home
-Assistant is not checked here: that changes at run time.
+looks, steps, uptimes); a section may be split over files, a name may stand in one file only, and `slots` in one
+file. The tables are refused whole, with every reason, if any check fails. Whether a scene, a select or an action
+exists in Home Assistant is not checked here: that changes at run time.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import voluptuous as vol
 import yaml
 from homeassistant.helpers import config_validation as cv
 
-SECTIONS = ("rooms", "sets", "slots", "sources", "looks", "steps")
+SECTIONS = ("rooms", "sets", "slots", "sources", "looks", "steps", "uptimes")
 KINDS = ("scene", "preset", "values", "actions")
 COLOURS = ("color_temp_kelvin", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "xy_color")
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -73,6 +73,8 @@ class Tables:
     """Per source, the commands that act on a lamp whatever slot holds it."""
     looks: dict[str, Look]
     steps: dict[str, Step] = field(default_factory=dict)
+    uptimes: dict[str, str] = field(default_factory=dict)
+    """Per address, a sensor of its lamps' uptime in seconds: when it falls, the lamps rebooted."""
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
         """The lamps of a room or a set; None for anything else."""
@@ -147,6 +149,13 @@ def _amounts(value: Any) -> dict[str, int]:
     return {_name(technology): _amount(amount) for technology, amount in value.items()}
 
 
+def _named_action(config: dict) -> dict:
+    """An action call names its action, so that each send can tell whether Home Assistant has it."""
+    if not isinstance(config.get("action"), str):
+        raise vol.Invalid("an action call names its action under action, not by a template")
+    return config
+
+
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
 SET = _LAMPS
@@ -183,7 +192,7 @@ LOOK = vol.Schema(
         ),
         vol.Exclusive("values", "kind", msg="a look is one of scene, preset, values and actions"): VALUES,
         vol.Exclusive("actions", "kind", msg="a look is one of scene, preset, values and actions"): vol.All(
-            cv.ensure_list, vol.Length(min=1), [cv.SERVICE_SCHEMA]
+            cv.ensure_list, vol.Length(min=1), [vol.All(cv.SERVICE_SCHEMA, _named_action)]
         ),
         vol.Optional("dynamic"): cv.boolean,
         vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=6553)),
@@ -192,6 +201,7 @@ LOOK = vol.Schema(
     }
 )
 
+UPTIME = _entity("sensor")
 STEP = vol.Schema(
     {
         vol.Required("amount"): _amounts,
@@ -297,6 +307,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     regardless = {name: tuple(row["regardless"]) for name, row in source_rows.items() if row["regardless"]}
     looks = entries("looks", LOOK)
     steps = {name: Step(name=name, **step) for name, step in entries("steps", STEP).items()}
+    uptimes = entries("uptimes", UPTIME)
     order: tuple[str, ...] = ()
     if slots is None:
         reasons.append("slots: none given")
@@ -337,7 +348,19 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             if slot not in order:
                 reasons.append(f"{found['sources'][name][0]}: sources.{name}: {slot} is no slot")
 
-    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, regardless=regardless, looks={}, steps=steps)
+    tables = Tables(
+        rooms=rooms,
+        sets=sets,
+        slots=order,
+        sources=sources,
+        regardless=regardless,
+        looks={},
+        steps=steps,
+        uptimes=uptimes,
+    )
+    for address in uptimes:
+        if reason := tables.no_address(address):
+            reasons.append(f"{found['uptimes'][address][0]}: uptimes.{address}: {reason}")
     for name, look in looks.items():
         file = found["looks"][name][0]
         kind = next((kind for kind in KINDS if kind in look), None)

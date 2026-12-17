@@ -169,7 +169,8 @@ Met by: a home's rules.
 
 A standing wish SHALL name a look that sets everything its lamps show. A step, a toggle, a button's recall or a
 signal SHALL be a command: queued, checked when it leaves the queue, sent once if it still applies, dropped when
-its time limit has passed, and never sent again. After a signal a lamp SHALL show its winner again.
+its time limit has passed, and never sent again. A command SHALL go ahead of the sends that wait on its target.
+After a signal a lamp SHALL show its winner again.
 
 Met by: a home's rules; a person at home.
 
@@ -178,6 +179,12 @@ Met by: a home's rules; a person at home.
 - **WHEN** a brightness step for the library waits in the queue and the library goes off meanwhile
 - **THEN** the step is dropped and the library stays off
 - Proof: `tests/test_commands.py`.
+
+#### Scenario: A press behind a beat
+
+- **WHEN** a beat's sends to four lamps wait on the library's bridge and a toggle for the reading lamp is handed in
+- **THEN** the toggle leaves within half a second
+- Proof: `tests/test_sending.py`.
 
 #### Scenario: A lamp is identified
 
@@ -234,6 +241,12 @@ Met by: a person at home; a home's rules.
 - **THEN** no call goes out for it, the library's holder names the missing scene, and other rooms' wishes go on
 - Proof: `tests/test_sending.py`.
 
+#### Scenario: A scene that comes back
+
+- **WHEN** the library's dusk scene that a rule's wish waits for exists again
+- **THEN** the scene goes out
+- Proof: `tests/test_sending.py`.
+
 ### Requirement: A look that cannot be split waits for all its lamps
 
 A look that cannot be sent lamp by lamp SHALL go out only when its wish wins on every lamp it changes; until then
@@ -287,6 +300,13 @@ Met by: a home's rules; a person at home.
 
 - **WHEN** a stairs lamp comes back from unavailable while the stairs are lit
 - **THEN** that lamp alone is sent the stairs' look
+- Proof: `tests/test_sending.py`.
+
+#### Scenario: A scene with a lamp away
+
+- **WHEN** the library's shelf is unavailable and a rule wishes the library's bright scene
+- **THEN** the scene goes out once, decisions for other rooms do not send it again, and it goes out again when the
+  shelf comes back
 - Proof: `tests/test_sending.py`.
 
 ### Requirement: The engine says what it decided, what waits and what it sent

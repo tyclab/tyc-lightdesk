@@ -103,6 +103,17 @@ MISTAKES = {
         "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: not an action\n",
         "looks.wave.actions.0.action:",
     ),
+    "an action named by a template": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n"
+        "      - action: \"rest_command.{{ states('input_text.b') }}\"\n",
+        "looks.wave.actions.0: an action call names its action under action, not by a template",
+    ),
+    "an action under service_template": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - service_template: rest_command.board\n",
+        "looks.wave.actions.0: an action call names its action under action, not by a template",
+    ),
     "a template that does not compile": (
         "looks.yaml",
         "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: rest_command.board\n"
@@ -208,6 +219,16 @@ MISTAKES = {
         "more.yaml",
         "steps:\n  half:\n    amount: 50%\n    up: dark\n",
         "more.yaml: steps.half.up:",
+    ),
+    "an uptime for no address": (
+        "more.yaml",
+        "uptimes:\n  cellar: sensor.cellar_uptime\n",
+        "more.yaml: uptimes.cellar: no room or set is named 'cellar'",
+    ),
+    "an uptime that is no sensor": (
+        "more.yaml",
+        "uptimes:\n  stairs: binary_sensor.stairs_up\n",
+        "more.yaml: uptimes.stairs:",
     ),
     "a file that is no mapping": (
         "more.yaml",
