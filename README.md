@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Status: under construction. This version loads and checks its tables; it takes no wish and sends nothing yet. What
+Status: under construction. This version loads and checks its tables, takes wishes and sends each lamp's winner. What
 the engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
@@ -107,7 +107,7 @@ its wish names. More fields, all optional:
 
 - `transition`: seconds, for a scene or values.
 - `split`: whether the look may be sent lamp by lamp. True for values, false for the others; never true for action
-  calls.
+  calls. This version sends a scene or a preset whole even where its table says it may be split.
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
 
 YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
@@ -128,6 +128,39 @@ and the last good tables stay. Among the checks:
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
 while Home Assistant runs.
+
+## Wishes
+
+A rule hands the engine a wish with the action `tyc_lightdesk.wish` and gets its id back:
+
+```yaml
+action: tyc_lightdesk.wish
+data:
+  slot: rule
+  look: warm_low
+  address: stairs
+  source: stairs_motion
+  while: "{{ is_state('binary_sensor.stairs_occupied', 'on') }}" # or until: a time; or neither
+response_variable: wish # wish.id
+```
+
+The engine refuses a wish its tables cannot take and says why: a slot, a source or a look it does not know, a slot
+the source may not use, an address that is no room or set (a single lamp's entity among them), an address the look
+does not change, a part of a look that goes out whole, an end that has passed. `tyc_lightdesk.release` with the id
+ends the wish; an id the engine does not hold answers `unknown id`.
+
+On each lamp the wish of the highest slot wins. Inside a slot a standing wish beats a background one, and the newer
+wish beats the older. A source holds one wish per slot: its next wish there replaces the last. A wish that loses on a
+lamp waits there and shows again when the winners above it end, as long as its own end has not come. A look that
+goes out whole is sent only when its wish wins on all its lamps.
+
+The engine sends a lamp the look of its winner when the winner changes. When the last wish on a lamp ends, the lamp
+gets nothing: it goes off only by a wish for off. Each send waits in one queue and is checked when it leaves it: it
+goes only to the lamps on which its wish still wins.
+
+The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
+time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
+the tables drops the wishes they no longer take and sends only where a winner changed.
 
 ## Requirements and tests
 

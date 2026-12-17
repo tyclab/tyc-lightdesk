@@ -8,56 +8,44 @@ issue; at a reload the action fails with the reasons and the last good tables st
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+import voluptuous as vol
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .tables import Tables, TablesError, check, read_folder
+from .engine import BACKGROUND, LOGGER, STANDING, Lightdesk, Refused
+from .tables import TablesError
 
 DOMAIN = "tyc_lightdesk"
 FOLDER = "lightdesk"
 ISSUE = "tables_refused"
-LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
-
-
-class Lightdesk:
-    def __init__(self, hass: HomeAssistant, folder: Path) -> None:
-        self.hass = hass
-        self.folder = folder
-        self.tables: Tables | None = None
-
-    async def async_load(self) -> Tables:
-        """Read and check the folder; keep the tables only if every check passes."""
-        docs = await self.hass.async_add_executor_job(read_folder, self.folder)
-        tables = check(docs)
-        self.tables = tables
-        LOGGER.info(
-            "Tables of %s loaded: %d rooms, %d sets, %d slots, %d sources, %d looks",
-            self.folder,
-            len(tables.rooms),
-            len(tables.sets),
-            len(tables.slots),
-            len(tables.sources),
-            len(tables.looks),
-        )
-        return tables
-
-
+WISH_SCHEMA = vol.Schema(
+    {
+        vol.Required("slot"): cv.string,
+        vol.Required("look"): cv.string,
+        vol.Required("address"): cv.string,
+        vol.Required("source"): cv.string,
+        vol.Optional("kind", default=STANDING): vol.In([STANDING, BACKGROUND]),
+        vol.Optional("until"): cv.datetime,
+        vol.Optional("while"): cv.template,
+    }
+)
+RELEASE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
 DATA: HassKey[Lightdesk] = HassKey(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     desk = Lightdesk(hass, Path(hass.config.path(FOLDER)))
     try:
-        await desk.async_load()
+        await desk.async_setup()
     except TablesError as err:
         reasons = "; ".join(err.reasons)
         LOGGER.error("Tables of %s refused, the engine does not start: %s", desk.folder, reasons)
@@ -76,12 +64,36 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def reload(call: ServiceCall) -> None:
         try:
-            await desk.async_load()
+            await desk.async_reload()
         except TablesError as err:
             LOGGER.error("Tables of %s refused, the last good tables stay: %s", desk.folder, "; ".join(err.reasons))
             raise HomeAssistantError(
                 f"Tables of {desk.folder} refused, the last good tables stay: {'; '.join(err.reasons)}"
             ) from err
 
+    async def wish(call: ServiceCall) -> ServiceResponse:
+        until = call.data.get("until")
+        if until is not None and until.tzinfo is None:
+            until = until.replace(tzinfo=dt_util.get_default_time_zone())
+        try:
+            wish_id = await desk.async_wish(
+                slot=call.data["slot"],
+                look=call.data["look"],
+                address=call.data["address"],
+                source=call.data["source"],
+                kind=call.data["kind"],
+                until=dt_util.as_utc(until) if until is not None else None,
+                condition=call.data["while"].template if "while" in call.data else None,
+            )
+        except Refused as err:
+            raise ServiceValidationError(f"Wish refused: {err}") from err
+        return {"id": wish_id}
+
+    async def release(call: ServiceCall) -> ServiceResponse:
+        released = await desk.async_release(call.data["id"])
+        return {"result": "released" if released else "unknown id"}
+
     async_register_admin_service(hass, DOMAIN, "reload", reload)
+    hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "release", release, RELEASE_SCHEMA, SupportsResponse.OPTIONAL)
     return True
