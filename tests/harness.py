@@ -2,7 +2,7 @@
 
 Run from the repository root, so that `custom_components` is importable: Home Assistant's loader finds the engine
 there. The lamps' and the boards' actions are replaced by fakes that record each call; a light's fake also sets the
-light's state as the lamp would report it.
+light's state as the lamp would report it. A fake can be made slow, can refuse a call, and can hold one.
 """
 
 from __future__ import annotations
@@ -13,11 +13,14 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from homeassistant import bootstrap, config_entries, loader
 from homeassistant import config as conf_util
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
 DOMAIN = "tyc_lightdesk"
@@ -35,9 +38,25 @@ FAKE_ACTIONS = (
     ("light", "turn_on"),
     ("light", "turn_off"),
     ("scene", "turn_on"),
+    ("hue", "activate_scene"),
     ("select", "select_option"),
     ("rest_command", "atelier_board"),
 )
+ANSWERING = {("rest_command", "atelier_board")}
+"""Fakes whose action gives a response, as `rest_command` does: by default a status of 200."""
+TARGETS = {
+    ("hue", "Library bridge"): (
+        "light.library_ceiling",
+        "light.library_reading",
+        "light.library_shelf",
+        "light.atelier_bench",
+        "scene.library_dusk",
+        "scene.library_bright",
+    ),
+    ("wled", "Atelier board"): ("light.atelier_board", "select.atelier_board_preset"),
+    ("zha", "Stairs network"): ("light.stairs_upper", "light.stairs_lower"),
+}
+"""The example home's bridges and boards, by technology and name, with their entities."""
 
 
 class _NotTestedByHomeAssistant(logging.Filter):
@@ -66,26 +85,50 @@ class Calls:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.made: list[tuple[str, str, dict[str, Any]]] = []
-        self.held: dict[tuple[str, str], tuple[asyncio.Event, asyncio.Event]] = {}
+        self.at: list[float] = []
+        """The loop time at which each call came in."""
+        self.held: dict[tuple[str, str, str | None], tuple[asyncio.Event, asyncio.Event]] = {}
+        self.refused: dict[tuple[str, str], int] = {}
+        self.responses: dict[tuple[str, str], dict[str, Any]] = {}
+        self.slow: dict[str, float] = {}
+        """Per entity, the seconds a call to it takes."""
         for domain, action in FAKE_ACTIONS:
-            hass.services.async_register(domain, action, self.handle)
+            answers = SupportsResponse.OPTIONAL if (domain, action) in ANSWERING else SupportsResponse.NONE
+            hass.services.async_register(domain, action, self.handle, supports_response=answers)
 
-    def hold(self, domain: str, action: str) -> tuple[asyncio.Event, asyncio.Event]:
-        """The next call of this action waits: returns (entered, release)."""
+    def hold(self, domain: str, action: str, entity_id: str | None = None) -> tuple[asyncio.Event, asyncio.Event]:
+        """The next call of this action, or of this action for this entity, waits: returns (entered, release)."""
         entered, release = asyncio.Event(), asyncio.Event()
-        self.held[(domain, action)] = (entered, release)
+        self.held[(domain, action, entity_id)] = (entered, release)
         return entered, release
 
-    async def handle(self, call: ServiceCall) -> None:
+    def refuse(self, domain: str, action: str, times: int = 1) -> None:
+        """The next calls of this action raise, as a device's refusal does."""
+        self.refused[(domain, action)] = times
+
+    async def handle(self, call: ServiceCall) -> ServiceResponse:
         data = dict(call.data)
+        key = (call.domain, call.service)
         self.made.append((call.domain, call.service, data))
-        if held := self.held.pop((call.domain, call.service), None):
-            held[0].set()
-            await held[1].wait()
+        self.at.append(asyncio.get_running_loop().time())
+        ids = data.get("entity_id", [])
+        ids = [ids] if isinstance(ids, str) else ids
+        for entity_id in [None, *ids]:
+            if held := self.held.pop((*key, entity_id), None):
+                held[0].set()
+                await held[1].wait()
+                break
+        if delay := max((self.slow.get(entity_id, 0) for entity_id in ids), default=0):
+            await asyncio.sleep(delay)
+        if self.refused.get(key):
+            self.refused[key] -= 1
+            raise HomeAssistantError("the device refused the call")
         if call.domain == "light":
-            ids = data.get("entity_id", [])
-            for entity_id in [ids] if isinstance(ids, str) else ids:
+            for entity_id in ids:
                 self.report(entity_id, call.service, data)
+        if call.return_response:
+            return self.responses.get(key, {"status": 200})
+        return None
 
     def report(self, entity_id: str, action: str, data: dict[str, Any]) -> None:
         old = self.hass.states.get(entity_id)
@@ -171,3 +214,43 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
     def lamps(self, state: str = "off", **attributes: Any) -> None:
         for lamp in EXAMPLE_LAMPS:
             self.hass.states.async_set(lamp, state, attributes)
+
+    def looks(self) -> None:
+        """The scenes and the board's preset select that the example home's looks name."""
+        for scene in ("scene.library_dusk", "scene.library_bright"):
+            self.hass.states.async_set(scene, "unknown")
+        self.hass.states.async_set("select.atelier_board_preset", "Tide", {"options": ["Tide", "Wave"]})
+
+    async def add_targets(self) -> None:
+        """The example home's bridges and boards as integration entries that are never set up (they have no device),
+        and their entities in the registry, each with its technology and its entry."""
+        registry = er.async_get(self.hass)
+        for (technology, name), entities in TARGETS.items():
+            entry = config_entries.ConfigEntry(
+                data={},
+                discovery_keys=MappingProxyType({}),
+                domain=technology,
+                minor_version=1,
+                options=None,
+                source=config_entries.SOURCE_IGNORE,
+                subentries_data=None,
+                title=name,
+                unique_id=name,
+                version=1,
+            )
+            await self.hass.config_entries.async_add(entry)
+            for entity_id in entities:
+                # The registry gives another id where a state holds this one: the state steps aside meanwhile.
+                state = self.hass.states.get(entity_id)
+                self.hass.states.async_remove(entity_id)
+                domain, object_id = entity_id.split(".")
+                registry.async_get_or_create(
+                    domain, technology, entity_id, suggested_object_id=object_id, config_entry=entry
+                )
+                if state is not None:
+                    self.hass.states.async_set(entity_id, state.state, state.attributes)
+
+    def target(self, entity_id: str) -> str:
+        """The target an entity's calls wait on: its entry."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        return entry.config_entry_id if entry and entry.config_entry_id else entity_id

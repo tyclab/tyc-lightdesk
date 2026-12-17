@@ -1,0 +1,4 @@
+# Lamps that can reboot without Home Assistant seeing them unavailable: per address, a sensor of their uptime in
+# seconds. When it falls, the lamps get the looks that win on them again.
+uptimes:
+  board: sensor.atelier_board_uptime

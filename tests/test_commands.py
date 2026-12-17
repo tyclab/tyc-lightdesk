@@ -6,24 +6,12 @@ import asyncio
 from datetime import timedelta
 
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
 from harness import DOMAIN, EngineCase, put_home
 
-TECHNOLOGY = {
-    "light.library_ceiling": "hue",
-    "light.library_reading": "hue",
-    "light.library_shelf": "hue",
-    "light.atelier_board": "wled",
-    "light.atelier_bench": "hue",
-    "light.stairs_upper": "zha",
-    "light.stairs_lower": "zha",
-}
-
-
-WARM_LOW = {"brightness": 60, "color_temp_kelvin": 2400}
+ATELIER = ["light.atelier_bench", "light.atelier_board"]
 
 
 def turn_on(lamps: list[str], **values) -> tuple[str, str, dict]:
@@ -38,10 +26,9 @@ class CommandCase(EngineCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         put_home(self.config_dir / "lightdesk")
-        registry = er.async_get(self.hass)
-        for lamp, platform in TECHNOLOGY.items():
-            registry.async_get_or_create("light", platform, lamp, suggested_object_id=lamp.split(".")[1])
+        await self.add_targets()
         self.lamps("off")
+        self.looks()
         self.assertTrue(await self.setup_engine())
         await self.start()
 
@@ -64,17 +51,18 @@ class CommandCase(EngineCase):
 
 class StepTests(CommandCase):
     async def test_a_step_to_a_room_that_went_off(self) -> None:
-        """The knob's up reaches every lamp of a lit room, so only the check at the queue's end keeps it off."""
+        """The knob's up reaches every lamp of a lit room, so only the check at the queue's end keeps it off.
+        The step waits behind a send to the bench, on the library's bridge."""
         for lamp in ("light.library_ceiling", "light.library_reading", "light.library_shelf"):
             self.lamp(lamp, 150)
-        entered, release = self.calls.hold("light", "turn_on")
-        await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        entered, release = self.calls.hold("light", "turn_on", "light.atelier_bench")
+        await self.call("wish", slot="rule", look="warm_low", address="atelier", source="stairs_motion")
         await entered.wait()
         await self.command(False, action="step", step="knob", direction="up", address="library", source="wall_dimmer")
         self.lamps("off")
         release.set()
         await self.settle()
-        self.assertEqual(self.calls.take(), [turn_on(["light.stairs_upper", "light.stairs_lower"], **WARM_LOW)])
+        self.assertEqual(sorted(call[2]["entity_id"][0] for call in self.calls.take()), ATELIER)
         self.assertEqual(self.hass.states.get("light.library_ceiling").state, "off")
 
     async def test_a_step_down_that_never_goes_off(self) -> None:
@@ -116,8 +104,8 @@ class StepTests(CommandCase):
 
     async def test_a_command_past_its_time_limit(self) -> None:
         self.lamp("light.library_ceiling", 150)
-        entered, release = self.calls.hold("light", "turn_on")
-        await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        entered, release = self.calls.hold("light", "turn_on", "light.atelier_bench")
+        await self.call("wish", slot="rule", look="warm_low", address="atelier", source="stairs_motion")
         await entered.wait()
         answer = await self.command(
             False,
@@ -134,7 +122,7 @@ class StepTests(CommandCase):
         with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
             release.set()
             await self.settle()
-        self.assertEqual(len(self.calls.take()), 1)
+        self.assertEqual(sorted(call[2]["entity_id"][0] for call in self.calls.take()), ATELIER)
         self.assertIn(
             f"Command {answer['id']} (step for library from wall_dimmer) expired: its time limit passed",
             logs.output[-1],

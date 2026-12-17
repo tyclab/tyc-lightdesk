@@ -5,7 +5,8 @@ says what it decided, what waits and what it sent. It knows no home: the rooms, 
 the home's own tables, a folder of YAML files.
 
 Status: under construction. This version loads and checks its tables, takes wishes and commands, and sends each
-lamp's winner. What the engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
+lamp's winner through one queue per bridge or board, reading each send's answer. What the engine shall do is written
+in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
 
@@ -27,7 +28,7 @@ action takes no data.
 
 ## Tables
 
-The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of six
+The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of seven
 sections. A section may be split over several files, but a name may stand in only one; `slots` stands in one file.
 
 The example below is the made-up home of the tests.
@@ -97,6 +98,11 @@ steps:
     amount: {hue: 8%, wled: 51, default: 10%}
     up: all
     floor: 0
+
+# Lamps that can reboot without Home Assistant seeing them unavailable: per address, a sensor of their uptime in
+# seconds. When it falls, the lamps get the looks that win on them again.
+uptimes:
+  board: sensor.atelier_board_uptime
 ```
 
 An address is a room or a set, never a single lamp's entity: to address one lamp, name a set that holds it. Names
@@ -128,6 +134,10 @@ per technology, the integration that provides the lamp (`hue`, `wled`, ...), wit
 reaches the lit lamps of its address; a step up reaches the lit lamps, or all of them with `up: all`. A step down
 leaves at least the `floor`, 1 unless set; 0 lets it go off.
 
+An uptime row names, for a room or a set, a `sensor` whose state is its lamps' uptime in seconds, for lamps that can
+reboot while Home Assistant keeps them available. Name a sensor that reads the device itself: an integration's own
+boot time can move without a reboot.
+
 YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
 
 ### Checks
@@ -137,16 +147,17 @@ every reason, each naming the file and the entry: at setup the engine does not s
 and the last good tables stay. Among the checks:
 
 - no key stands twice in one mapping of a file;
-- every section is one of the six, every name is a name, and a name stands in one file only;
+- every section is one of the seven, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
 - an action call is an action, and its templates compile;
-- a step names at least one amount, its amounts are amounts and its technologies names.
+- a step names at least one amount, its amounts are amounts and its technologies names;
+- an uptime row's address is a room or a set, and its sensor a `sensor` entity.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
-while Home Assistant runs.
+while Home Assistant runs. It is checked at each send (see [Sending](#sending)).
 
 ## Wishes
 
@@ -178,8 +189,8 @@ lamp waits there and shows again when the winners above it end, as long as its o
 goes out whole is sent only when its wish wins on all its lamps.
 
 The engine sends a lamp the look of its winner when the winner changes. When the last wish on a lamp ends, the lamp
-gets nothing: it goes off only by a wish for off. Each send waits in one queue and is checked when it leaves it: it
-goes only to the lamps on which its wish still wins.
+gets nothing: it goes off only by a wish for off. Each send waits in its target's queue and is checked when it leaves
+it: it goes only to the lamps on which its wish still wins.
 
 A wish may keep the level (`keep_level: true`): before its look first goes to a lit lamp, the engine stores the lamp's
 brightness, and when the wish ends it gives the lamp that brightness back, after the look that wins on the lamp then.
@@ -206,20 +217,43 @@ data:
 The engine answers with the command's id, `{"result": "queued", "id": ...}`, and logs what became of it under that
 id: sent, dropped with the reason, or expired.
 
-A command waits in the same queue as the wishes' sends and is checked when it leaves it. It expires when it has
-waited longer than its `limit` (10 seconds unless set). It is dropped when its address, look or step row is no
-longer in the tables, or, with `check: lit`, when no lamp of its address is lit then; `lit` is a step's default. A
-command is not stored: after a restart it is not sent.
+A command is split by target and waits in the targets' queues, ahead of the wishes' sends there, and is checked when
+it leaves a queue. It expires when it has waited longer than its `limit` (10 seconds unless set). It is dropped when
+its address, look or step row is no longer in the tables, or, with `check: lit`, when no lamp of its address is lit
+then; `lit` is a step's default. A command is not stored: after a restart it is not sent.
 
 A command acts only on the lamps of its address where no wish of a slot above its source's highest slot wins; it is
 dropped when that leaves none, and a recall of a look that goes out whole is dropped when a higher slot holds part
 of it. A command that the source's row names under `regardless` acts on every lamp of its address.
 
 - `step`: each lamp's brightness changes by its row's amount for the lamp's technology.
-- `toggle`: the lit lamps of the address go off; if none is lit, all of them go on.
+- `toggle`: the lit lamps of the address go off; if none is lit, all of them go on. Which of the two is decided once,
+  when its first part leaves its queue.
 - `recall`: sends its `look` once.
 - `signal`: each lamp blinks `blinks` times (3 unless set) of `period` seconds (1 unless set) against what it shows,
   then shows what it showed. A higher slot that takes one of its lamps meanwhile ends the blinking.
+
+## Sending
+
+Every send waits on a target: the integration entry its entity belongs to, such as a Hue bridge, a WLED board or a
+Zigbee network, or the entity itself where it belongs to none. Each target has its own queue, worked off one send at
+a time, so that a target that does not answer costs no other target its call. A command goes ahead of the sends that
+wait on its target, so that a press is not kept behind a run of sends to many lamps.
+
+- Values go out lamp by lamp, each lamp in its target's queue. A scene, a preset or a look of action calls goes out
+  whole, in the queue of its scene's or select's target, or of its lamps' targets together.
+- A scene that its look marks `dynamic` is recalled with Hue's action `hue.activate_scene` and its dynamic mode, and
+  without a speed; any other scene with `scene.turn_on`. A preset is selected by its option.
+- Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
+  more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
+  counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next
+  decision. The engine keeps each target's last send, its time and its answer.
+- A scene or a select that Home Assistant no longer has, a preset's option the select no longer offers, or an action
+  it no longer has: the look is gone. Nothing is sent for it, the engine names it, and the lamps keep what they show.
+- A lamp that Home Assistant cannot reach is not sent to. When it comes back from unavailable, or when its uptime
+  falls, it gets the look that wins on it then: alone where the look goes out lamp by lamp, and a look that goes out
+  whole again whole. Not a look that may not be sent again, and never a command. A lamp whose integration only
+  starts, its state restored from before, does not count as come back.
 
 ## Requirements and tests
 

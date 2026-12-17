@@ -19,8 +19,16 @@ WARM_LOW = {"brightness": 60, "color_temp_kelvin": 2400}
 ALARM_RED = {"brightness": 255, "rgb_color": (255, 0, 0)}
 
 
-def on(lamps: list[str], values: dict) -> tuple[str, str, dict]:
-    return ("light", "turn_on", {"entity_id": lamps, **values})
+def on(lamps: list[str], values: dict) -> list[tuple[str, str, dict]]:
+    """Values go out lamp by lamp."""
+    return [("light", "turn_on", {"entity_id": [lamp], **values}) for lamp in lamps]
+
+
+def off(lamps: list[str]) -> list[tuple[str, str, dict]]:
+    return [("light", "turn_off", {"entity_id": [lamp]}) for lamp in lamps]
+
+
+DUSK = ("hue", "activate_scene", {"entity_id": "scene.library_dusk", "dynamic": True})
 
 
 class WishCase(EngineCase):
@@ -30,6 +38,7 @@ class WishCase(EngineCase):
         await super().asyncSetUp()
         put_home(self.config_dir / "lightdesk", self.HOME)
         self.lamps("off")
+        self.looks()
         self.assertTrue(await self.setup_engine())
         await self.start()
 
@@ -56,7 +65,7 @@ class HandInTests(WishCase):
     async def test_a_wish_is_answered_with_an_id_and_its_look_is_sent(self) -> None:
         wish_id = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         self.assertRegex(wish_id, r"^[0-9A-Z]{26}$")
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
         self.assertEqual(self.winner("light.stairs_upper"), wish_id)
 
     async def test_ids_are_unique(self) -> None:
@@ -110,16 +119,16 @@ class WinnerTests(WishCase):
     async def test_the_higher_slot_wins(self) -> None:
         alarm = await self.wish(slot="alarm", look="alarm_red", address="stairs", source="smoke_alarm")
         rule = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
-        self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED)])
+        self.assertEqual(self.calls.take(), on(STAIRS, ALARM_RED))
         self.assertEqual(self.winner("light.stairs_lower"), alarm)
         self.assertEqual(await self.release(alarm), "released")
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
         self.assertEqual(self.winner("light.stairs_lower"), rule)
 
     async def test_two_sources_in_one_slot(self) -> None:
         first = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         second = await self.wish(slot="rule", look="off", address="stairs", source="dusk_rule")
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW), ("light", "turn_off", {"entity_id": STAIRS})])
+        self.assertEqual(self.calls.take(), [*on(STAIRS, WARM_LOW), *off(STAIRS)])
         await self.release(first)
         self.assertEqual(self.calls.take(), [])
         self.assertEqual(self.winner("light.stairs_upper"), second)
@@ -128,7 +137,7 @@ class WinnerTests(WishCase):
         second = await self.wish(slot="rule", look="off", address="stairs", source="dusk_rule")
         self.calls.take()
         await self.release(second)
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
         self.assertEqual(self.winner("light.stairs_upper"), first)
 
     async def test_a_late_release_leaves_the_renewal(self) -> None:
@@ -136,7 +145,7 @@ class WinnerTests(WishCase):
         renewal = await self.wish(slot="rule", look="alarm_red", address="stairs", source="stairs_motion")
         self.assertEqual(await self.release(first), "unknown id")
         self.assertEqual(self.winner("light.stairs_upper"), renewal)
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW), on(STAIRS, ALARM_RED)])
+        self.assertEqual(self.calls.take(), [*on(STAIRS, WARM_LOW), *on(STAIRS, ALARM_RED)])
 
     async def test_a_hands_off_runs_out_on_empty_stairs(self) -> None:
         self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
@@ -152,16 +161,16 @@ class WinnerTests(WishCase):
         # Someone walks in: the rule hands a fresh wish.
         self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion", **{"while": occupied})
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
 
     async def test_a_background_wish_renewed_under_a_running_look(self) -> None:
         await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         await self.wish(slot="rule", look="warm_low", address="atelier", source="stairs_motion", kind="background")
         tide = ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"})
         bench = on(["light.atelier_bench"], WARM_LOW)
-        self.assertEqual(self.calls.take(), [tide, bench])
+        self.assertEqual(self.calls.take(), [tide, *bench])
         await self.wish(slot="rule", look="warm_low", address="atelier", source="stairs_motion", kind="background")
-        self.assertEqual(self.calls.take(), [bench])
+        self.assertEqual(self.calls.take(), bench)
 
     async def test_a_lamp_goes_off_only_by_a_wish_for_off(self) -> None:
         atelier = await self.wish(slot="rule", look="warm_low", address="atelier", source="dusk_rule")
@@ -172,22 +181,24 @@ class WinnerTests(WishCase):
     async def test_a_look_that_goes_out_whole_waits_for_its_lamps(self) -> None:
         hand = await self.wish(slot="hand", look="warm_low", address="reading_lamp", source="wall_dimmer")
         dusk = await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
-        self.assertEqual(self.calls.take(), [on(["light.library_reading"], WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(["light.library_reading"], WARM_LOW))
         self.assertEqual(self.desk.decision.waits[dusk], ("light.library_reading",))
         await self.release(hand)
-        self.assertEqual(self.calls.take(), [("scene", "turn_on", {"entity_id": "scene.library_dusk"})])
+        self.assertEqual(self.calls.take(), [DUSK])
         self.assertNotIn(dusk, self.desk.decision.waits)
 
     async def test_a_queued_send_is_checked_when_it_leaves_the_queue(self) -> None:
+        """The library's scene waits behind a send on the library's bridge; a hand takes part of the library."""
+        await self.add_targets()
         entered, release = self.calls.hold("light", "turn_on")
-        await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await self.call("wish", slot="rule", look="warm_low", address="reading_lamp", source="stairs_motion")
         await entered.wait()
         await self.call("wish", slot="rule", look="library_bright", address="library", source="dusk_rule")
         await self.call("wish", slot="hand", look="off", address="reading_corner", source="wall_dimmer")
         release.set()
         await self.settle()
         corner = ["light.library_reading", "light.library_shelf"]
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW), ("light", "turn_off", {"entity_id": corner})])
+        self.assertEqual(self.calls.take(), [*on(["light.library_reading"], WARM_LOW), *off(corner)])
 
     async def test_a_release_while_its_look_is_sent(self) -> None:
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
@@ -198,14 +209,17 @@ class WinnerTests(WishCase):
         await self.call("release", id=hand)
         go.set()
         await self.settle()
-        self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED), on(STAIRS, WARM_LOW)])
+        made = self.calls.take()
+        for lamp in STAIRS:
+            mine = [call for call in made if call[2]["entity_id"] == [lamp]]
+            self.assertEqual(mine, on([lamp], ALARM_RED) + on([lamp], WARM_LOW))
 
     async def test_a_while_that_reads_a_number(self) -> None:
         """A while is read as Home Assistant's own trackers read it: a count of 2 holds, a count of 0 does not."""
         self.hass.states.async_set("sensor.stairs_people", "2")
         people = "{{ states('sensor.stairs_people') | int }}"
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion", **{"while": people})
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
         self.hass.states.async_set("sensor.stairs_people", "0")
         await self.settle()
         self.assertEqual(self.desk.wishes, {})
@@ -230,7 +244,7 @@ class WinnerTests(WishCase):
         self.calls.take()
         await asyncio.sleep(0.4)
         await self.settle()
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
 
 
 class ScriptTests(WishCase):
@@ -267,7 +281,7 @@ class ScriptTests(WishCase):
     async def test_a_wish_handed_through_a_script(self) -> None:
         self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
         await self.script("{% raw %}{{ is_state('binary_sensor.stairs_occupied', 'on') }}{% endraw %}")
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
         self.assertEqual(len(self.desk.wishes), 1)
         self.hass.states.async_set("binary_sensor.stairs_occupied", "off")
         await self.settle()
@@ -290,10 +304,10 @@ class ReversedHomeTests(WishCase):
     async def test_the_lower_slot_of_the_example_wins_here(self) -> None:
         alarm = await self.wish(slot="alarm", look="alarm_red", address="stairs", source="heat_alarm")
         rule = await self.wish(slot="rule", look="warm_low", address="stairs", source="stair_sensor")
-        self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED), on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), [*on(STAIRS, ALARM_RED), *on(STAIRS, WARM_LOW)])
         self.assertEqual(self.winner("light.stairs_lower"), rule)
         await self.release(rule)
-        self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED)])
+        self.assertEqual(self.calls.take(), on(STAIRS, ALARM_RED))
         self.assertEqual(self.winner("light.stairs_lower"), alarm)
 
     async def test_the_example_homes_sources_are_unknown_here(self) -> None:
@@ -307,6 +321,7 @@ class StoreTests(WishCase):
     async def restart(self) -> None:
         await self.kill_and_start()
         self.lamps("off")
+        self.looks()
         self.assertTrue(await self.setup_engine())
         await self.start()
 
@@ -322,14 +337,14 @@ class StoreTests(WishCase):
         self.assertEqual(self.calls.take(), [])
         # The id after the restart: its release ends that wish and no other.
         self.assertEqual(await self.release(reading), "released")
-        self.assertEqual(self.calls.take(), [("scene", "turn_on", {"entity_id": "scene.library_dusk"})])
+        self.assertEqual(self.calls.take(), [DUSK])
         self.assertEqual(self.winner("light.stairs_upper"), stairs)
         self.assertEqual(self.winner("light.library_reading"), dusk)
 
     async def test_a_restart_in_a_lit_evening(self) -> None:
         library = await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
         stairs = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
-        self.assertEqual(len(self.calls.take()), 2)
+        self.assertEqual(len(self.calls.take()), 3)
         await self.kill_and_start()
         self.lamps("on", brightness=60)
         self.assertTrue(await self.setup_engine())
@@ -355,7 +370,7 @@ class StoreTests(WishCase):
         self.lamps("off")
         self.assertTrue(await self.setup_engine())
         await self.start()
-        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
 
     async def test_a_condition_that_no_longer_holds_at_the_start(self) -> None:
         self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
@@ -379,7 +394,7 @@ class ReloadTests(WishCase):
 
     async def test_a_lamp_leaves_a_set_while_a_wish_holds_it(self) -> None:
         await self.wish(slot="rule", look="warm_low", address="reading_corner", source="dusk_rule")
-        self.assertEqual(self.calls.take(), [on(["light.library_reading", "light.library_shelf"], WARM_LOW)])
+        self.assertEqual(self.calls.take(), on(["light.library_reading", "light.library_shelf"], WARM_LOW))
         rooms = (self.config_dir / "lightdesk" / "rooms.yaml").read_text(encoding="utf-8")
         await self.reload_with(
             "rooms.yaml",
@@ -392,7 +407,7 @@ class ReloadTests(WishCase):
         self.assertIsNone(self.winner("light.library_shelf"))
         hand = await self.wish(slot="hand", look="alarm_red", address="show_area", source="wall_dimmer")
         await self.release(hand)
-        self.assertEqual(self.calls.take(), [on(["light.library_shelf", "light.atelier_board"], ALARM_RED)])
+        self.assertEqual(self.calls.take(), on(["light.library_shelf", "light.atelier_board"], ALARM_RED))
 
     async def test_a_wish_whose_look_left_is_dropped(self) -> None:
         await self.wish(slot="rule", look="alarm_red", address="stairs", source="dusk_rule")

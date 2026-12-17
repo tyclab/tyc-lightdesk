@@ -169,7 +169,8 @@ Met by: a home's rules.
 
 A standing wish SHALL name a look that sets everything its lamps show. A step, a toggle, a button's recall or a
 signal SHALL be a command: queued, checked when it leaves the queue, sent once if it still applies, dropped when
-its time limit has passed, and never sent again. After a signal a lamp SHALL show its winner again.
+its time limit has passed, and never sent again. A command SHALL go ahead of the sends that wait on its target.
+After a signal a lamp SHALL show its winner again.
 
 Met by: a home's rules; a person at home.
 
@@ -178,6 +179,12 @@ Met by: a home's rules; a person at home.
 - **WHEN** a brightness step for the library waits in the queue and the library goes off meanwhile
 - **THEN** the step is dropped and the library stays off
 - Proof: `tests/test_commands.py`.
+
+#### Scenario: A press behind a beat
+
+- **WHEN** a beat's sends to four lamps wait on the library's bridge and a toggle for the reading lamp is handed in
+- **THEN** the toggle leaves within half a second
+- Proof: `tests/test_sending.py`.
 
 #### Scenario: A lamp is identified
 

@@ -209,6 +209,16 @@ MISTAKES = {
         "steps:\n  half:\n    amount: 50%\n    up: dark\n",
         "more.yaml: steps.half.up:",
     ),
+    "an uptime for no address": (
+        "more.yaml",
+        "uptimes:\n  cellar: sensor.cellar_uptime\n",
+        "more.yaml: uptimes.cellar: no room or set is named 'cellar'",
+    ),
+    "an uptime that is no sensor": (
+        "more.yaml",
+        "uptimes:\n  stairs: binary_sensor.stairs_up\n",
+        "more.yaml: uptimes.stairs:",
+    ),
     "a file that is no mapping": (
         "more.yaml",
         "- rooms\n",
