@@ -140,3 +140,15 @@ command:
           max: 10
           step: 0.1
           unit_of_measurement: s
+press:
+  name: Press
+  description: >-
+    Asks a row of the control table from elsewhere, such as a card: it counts as a press of the row's control. The
+    engine sends what the row causes, and the press takes the row's hold once the lamps' report confirms it.
+  fields:
+    control:
+      name: Control
+      description: A row of the control table whose `card` is true.
+      required: true
+      selector:
+        text:

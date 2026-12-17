@@ -1,9 +1,9 @@
 """A home's tables: read from one folder and checked whole.
 
 Every `*.yaml` file directly in the folder is read, in name order. Each holds sections (rooms, sets, slots, sources,
-looks, steps, uptimes); a section may be split over files, a name may stand in one file only, and `slots` in one
-file. The tables are refused whole, with every reason, if any check fails. Whether a scene, a select or an action
-exists in Home Assistant is not checked here: that changes at run time.
+looks, steps, uptimes, controls); a section may be split over files, a name may stand in one file only, and `slots`
+in one file. The tables are refused whole, with every reason, if any check fails. Whether a scene, a select or an
+action exists in Home Assistant is not checked here: that changes at run time.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import voluptuous as vol
 import yaml
 from homeassistant.helpers import config_validation as cv
 
-SECTIONS = ("rooms", "sets", "slots", "sources", "looks", "steps", "uptimes")
+SECTIONS = ("rooms", "sets", "slots", "sources", "looks", "steps", "uptimes", "controls")
 KINDS = ("scene", "preset", "values", "actions")
 COLOURS = ("color_temp_kelvin", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "xy_color")
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -62,6 +62,29 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Control:
+    """A row of the control table: a press of a control, what it causes on which lamps, and whether it holds them."""
+
+    name: str
+    event: str
+    """The control's event entity."""
+    press: str
+    """The kind of press: the event's type."""
+    look: str
+    lamps: str
+    source: str
+    slot: str
+    by: str
+    """Who carries a press of the control out: its own `bridge`, or the `engine`."""
+    card: bool
+    """Whether a card, or any other control, asks the same press through the engine."""
+    presence: str | None
+    """The hold's sensor of someone in the room; None for a press that takes no hold."""
+    clear: float | None
+    """Seconds after the presence read nobody at which the hold ends."""
+
+
+@dataclass(frozen=True)
 class Tables:
     rooms: dict[str, tuple[str, ...]]
     sets: dict[str, tuple[str, ...]]
@@ -75,6 +98,7 @@ class Tables:
     steps: dict[str, Step] = field(default_factory=dict)
     uptimes: dict[str, str] = field(default_factory=dict)
     """Per address, a sensor of its lamps' uptime in seconds: when it falls, the lamps rebooted."""
+    controls: dict[str, Control] = field(default_factory=dict)
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
         """The lamps of a room or a set; None for anything else."""
@@ -202,6 +226,33 @@ LOOK = vol.Schema(
 )
 
 UPTIME = _entity("sensor")
+
+
+def _control_entity(value: Any) -> str:
+    entity_id = cv.entity_id(value)
+    if not entity_id.startswith("event."):
+        raise vol.Invalid(f"{entity_id} is no event entity: a control is an event entity, and a sensor is never a hand")
+    return entity_id
+
+
+CONTROL = vol.Schema(
+    {
+        vol.Required("event"): _control_entity,
+        vol.Required("press"): cv.string,
+        vol.Required("look"): cv.string,
+        vol.Required("lamps"): cv.string,
+        vol.Required("source"): cv.string,
+        vol.Required("slot"): cv.string,
+        vol.Required("by"): vol.In(["bridge", "engine"]),
+        vol.Optional("card", default=False): cv.boolean,
+        vol.Optional("hold"): vol.Schema(
+            {
+                vol.Required("presence"): _entity("binary_sensor"),
+                vol.Required("clear"): cv.positive_time_period,
+            }
+        ),
+    }
+)
 STEP = vol.Schema(
     {
         vol.Required("amount"): _amounts,
@@ -308,6 +359,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     looks = entries("looks", LOOK)
     steps = {name: Step(name=name, **step) for name, step in entries("steps", STEP).items()}
     uptimes = entries("uptimes", UPTIME)
+    controls = entries("controls", CONTROL)
     order: tuple[str, ...] = ()
     if slots is None:
         reasons.append("slots: none given")
@@ -342,7 +394,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         for lamp in lamps:
             if lamp not in room_of:
                 reasons.append(f"{file}: sets.{name}: {lamp} stands in no room")
-    # With slots in two files the order is unknown: no source is checked against it.
+    # With slots in two files the order is unknown: no source and no control is checked against it.
     for name, allowed in sources.items() if not slots_twice else ():
         for slot in allowed:
             if slot not in order:
@@ -389,6 +441,37 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             dynamic=look.get("dynamic"),
             transition=look.get("transition"),
         )
+    presses: dict[tuple[str, str], str] = {}
+    for name, row in controls.items():
+        where = f"{found['controls'][name][0]}: controls.{name}"
+        press = (row["event"], row["press"])
+        if press in presses:
+            reasons.append(f"{where}: press {press[1]} of {press[0]} stands in controls.{presses[press]} already")
+        presses.setdefault(press, name)
+        if not slots_twice and (reason := _row_misfits(tables, row)):
+            reasons.append(f"{where}: {reason}")
+        hold = row.get("hold")
+        tables.controls[name] = Control(
+            name=name,
+            event=row["event"],
+            press=row["press"],
+            look=row["look"],
+            lamps=row["lamps"],
+            source=row["source"],
+            slot=row["slot"],
+            by=row["by"],
+            card=row["card"],
+            presence=hold["presence"] if hold else None,
+            clear=hold["clear"].total_seconds() if hold else None,
+        )
     if reasons:
         raise TablesError(reasons)
     return tables
+
+
+def _row_misfits(tables: Tables, row: dict) -> str | None:
+    """Why a row's press cannot be the wish its hold is, or None."""
+    from .wishes import Wish, why_not  # wishes imports this module
+
+    wish = Wish(id="", seq=0, slot=row["slot"], look=row["look"], address=row["lamps"], source=row["source"])
+    return why_not(tables, wish)

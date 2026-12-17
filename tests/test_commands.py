@@ -365,6 +365,7 @@ class KeptLevelTests(CommandCase):
         slots.write_text(
             slots.read_text(encoding="utf-8").replace("  wall_dimmer: {slots: [hand]}\n", ""), encoding="utf-8"
         )
+        (self.config_dir / "lightdesk" / "controls.yaml").unlink()  # its rows name the source
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         await self.settle()
         self.assertEqual(self.desk.wishes, {})

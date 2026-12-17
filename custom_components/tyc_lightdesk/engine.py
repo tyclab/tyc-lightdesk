@@ -14,6 +14,10 @@ gets the look that wins on it then. A scene or a select that comes back lets the
 A command (a step, a toggle, a recall or a signal) is split by target and waits in the same queues, ahead of the
 sends there. It is checked when it leaves a queue, sent once if it still applies, and otherwise dropped; it is not
 stored, so a restart never sends it again.
+
+A hand is a row of the control table. A press is a new event of the row's control and kind; when the row's lamps
+report what the row causes, the press takes a hold: a wish of the row's source with an end that is stored, none while
+the row's room reads someone and the row's time after it read nobody.
 """
 
 from __future__ import annotations
@@ -24,17 +28,18 @@ import math
 from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.const import ATTR_RESTORED, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     TrackTemplate,
     TrackTemplateResult,
+    async_call_later,
     async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_template_result,
@@ -46,12 +51,14 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
 from .send import REFUSED, SENT, Answer, Call, async_send, calls_for, describe, entity_of, gone, reachable, target_of
-from .tables import ACTIONS, Look, Tables, check, read_folder
+from .tables import ACTIONS, Control, Look, Tables, check, read_folder
 from .wishes import BACKGROUND, STANDING, Decision, Wish, decide, look_misfits, why_not
 
 LOGGER = logging.getLogger(__package__)
 STORE_VERSION = 1
 STORE_KEY = "tyc_lightdesk.wishes"
+CONFIRM = 5.0
+"""Seconds in which the lamps' report must confirm a press for the press to take a hold."""
 
 
 class Refused(Exception):
@@ -138,7 +145,15 @@ class Lightdesk:
         self.gone: dict[str, str] = {}
         """Per wish, what of its look Home Assistant no longer has."""
         self.ends: dict[str, list[CALLBACK_TYPE]] = {}
+        self.timers: dict[str, CALLBACK_TYPE] = {}
+        """Per wish, the timer of its end."""
         self.watching: list[CALLBACK_TYPE] = []
+        self.since = dt_util.utcnow()
+        """When the engine began to watch the controls: an event older than that is no press."""
+        self.events: dict[str, str] = {}
+        """Per control, the time of its last event."""
+        self.waiting: dict[str, list[CALLBACK_TYPE]] = {}
+        """Per row, a press that waits for its lamps' report."""
         self.uptime: dict[str, float] = {}
         """Per uptime sensor, its last number."""
         self.away: set[str] = set()
@@ -179,7 +194,7 @@ class Lightdesk:
                 LOGGER.info("Wish %s of %s dropped by the reload: %s", wish.id, wish.source, reason)
                 dropped.append(self._remove(wish.id))
         if self.started:
-            self._watch_lamps()
+            self._watch()
         self._decide(dropped)
         await self._save()
 
@@ -219,7 +234,8 @@ class Lightdesk:
         for wish in list(self.wishes.values()):
             if wish.id in self.wishes:
                 self._watch_end(wish)
-        self._watch_lamps()
+        self.since = dt_util.utcnow()
+        self._watch()
         self._decide(self.dropped)
         self.dropped = []
         for target, queue in self.queues.items():
@@ -249,8 +265,14 @@ class Lightdesk:
         until: datetime | None = None,
         condition: str | None = None,
         keep_level: bool = False,
+        presence: str | None = None,
+        clear: float | None = None,
+        shown: tuple[str, ...] = (),
     ) -> str:
-        """Take a wish and answer with its id, or refuse it with the reason."""
+        """Take a wish and answer with its id, or refuse it with the reason.
+
+        A hold gives its room's `presence` and `clear` time; `shown` are the lamps that show its look already.
+        """
         wish = Wish(
             id=ulid_now(),
             seq=self.seq + 1,
@@ -262,6 +284,8 @@ class Lightdesk:
             until=until,
             condition=condition,
             keep_level=keep_level,
+            presence=presence,
+            clear=clear,
         )
         if reason := why_not(self.tables, wish):
             raise Refused(reason)
@@ -281,6 +305,9 @@ class Lightdesk:
                 old.kept = {lamp: level for lamp, level in old.kept.items() if lamp not in lamps}
             ended.append(old)
         self.wishes[wish.id] = wish
+        for lamp in shown:
+            self.shown[lamp] = wish.id
+            wish.sent_to.add(lamp)
         if self.started:
             self._watch_end(wish)
         self._decide(ended)
@@ -296,7 +323,7 @@ class Lightdesk:
         return True
 
     def _remove(self, wish_id: str) -> Wish:
-        for cancel in self.ends.pop(wish_id, []):
+        for cancel in [*self.ends.pop(wish_id, []), self.timers.pop(wish_id, lambda: None)]:
             cancel()
         self.queued = {(wish, lamp) for wish, lamp in self.queued if wish != wish_id}
         self.gone.pop(wish_id, None)
@@ -310,15 +337,19 @@ class Lightdesk:
             return False
 
     def _watch_end(self, wish: Wish) -> None:
-        """Track a wish's end: its time and its condition."""
+        """Track a wish's end: its time, its condition, and a hold's room."""
         cancels = self.ends.setdefault(wish.id, [])
-        if wish.until is not None:
+        if wish.presence is not None:
 
             @callback
-            def time_ended(_now: datetime) -> None:
-                self._end(wish.id, "its time ended")
+            def presence_changed(event: Event[EventStateChangedData]) -> None:
+                self._presence(wish, event.data["new_state"])
 
-            cancels.append(async_track_point_in_utc_time(self.hass, time_ended, wish.until))
+            cancels.append(async_track_state_change_event(self.hass, [wish.presence], presence_changed))
+            if wish.until is None:
+                # A hold without an end, also one kept over a start: it lasts until its room was clear for its time.
+                self._presence(wish, self.hass.states.get(wish.presence), save=False)
+        self._arm(wish)
         if wish.condition is not None:
             if not self._holds(wish.condition):
                 self._end(wish.id, "its condition does not hold")
@@ -336,6 +367,34 @@ class Lightdesk:
             # Its first reading may end the wish at once; the tracker is then removed with its end.
             cancels.append(info.async_remove)
             info.async_refresh()
+
+    @callback
+    def _arm(self, wish: Wish) -> None:
+        """Set the timer of a wish's end, in place of an earlier one."""
+        if cancel := self.timers.pop(wish.id, None):
+            cancel()
+        if wish.until is not None:
+
+            @callback
+            def time_ended(_now: datetime) -> None:
+                self._end(wish.id, "its time ended")
+
+            self.timers[wish.id] = async_track_point_in_utc_time(self.hass, time_ended, wish.until)
+
+    @callback
+    def _presence(self, wish: Wish, state: State | None, save: bool = True) -> None:
+        """A hold's room reads someone: no end. It reads nobody: the end is its time from now. No reading: no change."""
+        if wish.id not in self.wishes or state is None:
+            return
+        if state.state == STATE_ON and wish.until is not None:
+            wish.until = None
+        elif state.state == STATE_OFF and wish.until is None:
+            wish.until = dt_util.utcnow() + timedelta(seconds=wish.clear)
+        else:
+            return
+        self._arm(wish)
+        if save:
+            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
     @callback
     def _end(self, wish_id: str, why: str) -> None:
@@ -528,11 +587,13 @@ class Lightdesk:
     # Lamps that come back
 
     @callback
-    def _watch_lamps(self) -> None:
-        """Watch the tables' lamps for a return from unavailable, their uptime sensors for a fall, and the scenes and
-        selects of the looks for a return."""
+    def _watch(self) -> None:
+        """Watch the tables' lamps for a return from unavailable, their uptime sensors for a fall, the scenes and
+        selects of the looks for a return, and the controls."""
         for cancel in self.watching:
             cancel()
+        for name in list(self.waiting):
+            self._stop_waiting(name)
         lamps = sorted({lamp for room in self.tables.rooms.values() for lamp in room})
         self.watching = [async_track_state_change_event(self.hass, lamps, self._lamp_changed)]
         self.away = {
@@ -558,6 +619,14 @@ class Lightdesk:
         entities = sorted({entity for look in self.tables.looks.values() if (entity := entity_of(look))})
         if entities:
             self.watching.append(async_track_state_change_event(self.hass, entities, self._entity_changed))
+        controls = sorted({row.event for row in self.tables.controls.values()})
+        self.events = {
+            control: state.state
+            for control in controls
+            if (state := self.hass.states.get(control)) and dt_util.parse_datetime(state.state)
+        }
+        if controls:
+            self.watching.append(async_track_state_change_event(self.hass, controls, self._event_changed))
 
     def _number(self, entity_id: str) -> float | None:
         state = self.hass.states.get(entity_id)
@@ -620,6 +689,92 @@ class Lightdesk:
             self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
         self._decide()
 
+    # Hands
+
+    @callback
+    def _event_changed(self, event: Event[EventStateChangedData]) -> None:
+        """A press is a new event of a control. The row a start writes, an event given back after the control was
+        unavailable, an event from before the engine watched and a replay of the last are none."""
+        control = event.data["entity_id"]
+        old, new = event.data["old_state"], event.data["new_state"]
+        stamp = dt_util.parse_datetime(new.state) if new is not None else None
+        if stamp is None:
+            return
+        last = self.events.get(control)
+        self.events[control] = new.state
+        if old is None or new.state == last or stamp <= self.since:
+            return
+        kind = new.attributes.get("event_type")
+        for row in self.tables.controls.values():
+            if (row.event, row.press) == (control, kind):
+                self._press(row, asked=False)
+
+    async def async_press(self, control: str) -> None:
+        """A press of a row asked from elsewhere, such as a card: it counts as the control's own."""
+        row = self.tables.controls.get(control)
+        if row is None:
+            raise Refused(f"{control!r} is no control")
+        if not row.card:
+            raise Refused(f"no card asks control {control}: its row does not say card: true")
+        self._press(row, asked=True)
+
+    @callback
+    def _press(self, row: Control, asked: bool) -> None:
+        """What the row causes: the engine sends it where the control's bridge does not. Then a hold, if the row
+        takes one, once the lamps' report confirms it."""
+        LOGGER.info("Press of %s%s", row.name, ", asked from elsewhere" if asked else "")
+        if asked or row.by == "engine":
+            self._queue_command(action="recall", address=row.lamps, source=row.source, look=row.look)
+        if row.presence is not None:
+            self._await_report(row)
+
+    @callback
+    def _await_report(self, row: Control) -> None:
+        self._stop_waiting(row.name)
+        lamps = self.tables.lamps(row.lamps)
+        look = self.tables.looks[row.look]
+        wanted = STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
+
+        @callback
+        def report(*_: Any) -> None:
+            seen = [lamp for lamp in lamps if reachable(self.hass, lamp)]
+            if not seen or any(self.hass.states.get(lamp).state != wanted for lamp in seen):
+                return
+            self._stop_waiting(row.name)
+            self.hass.async_create_task(self._hold(row, tuple(seen)), "tyc_lightdesk hold", eager_start=False)
+
+        @callback
+        def expired(_now: datetime) -> None:
+            self._stop_waiting(row.name)
+            LOGGER.info("Press of %s not confirmed by its lamps within %g s: no hold", row.name, CONFIRM)
+
+        self.waiting[row.name] = [
+            async_track_state_change_event(self.hass, lamps, report),
+            async_call_later(self.hass, CONFIRM, expired),
+        ]
+        report()
+
+    @callback
+    def _stop_waiting(self, name: str) -> None:
+        for cancel in self.waiting.pop(name, []):
+            cancel()
+
+    async def _hold(self, row: Control, lamps: tuple[str, ...]) -> None:
+        try:
+            wish_id = await self.async_wish(
+                slot=row.slot,
+                look=row.look,
+                address=row.lamps,
+                source=row.source,
+                presence=row.presence,
+                clear=row.clear,
+                shown=lamps,
+            )
+        except Refused as err:
+            LOGGER.warning("Press of %s takes no hold: %s", row.name, err)
+            return
+        LOGGER.info("Press of %s confirmed by its lamps: hold %s", row.name, wish_id)
+
     # Commands
 
     async def async_command(
@@ -639,6 +794,34 @@ class Lightdesk:
         """Queue a command, split by target, and answer with its id; or refuse it with the reason."""
         if reason := self._command_misfits(action, address, source, step, direction, look):
             raise Refused(reason)
+        return self._queue_command(
+            action=action,
+            address=address,
+            source=source,
+            check=check,
+            limit=limit,
+            step=step,
+            direction=direction,
+            look=look,
+            blinks=blinks,
+            period=period,
+        )
+
+    @callback
+    def _queue_command(
+        self,
+        *,
+        action: str,
+        address: str,
+        source: str,
+        check: str | None = None,
+        limit: float = 10,
+        step: str | None = None,
+        direction: str | None = None,
+        look: str | None = None,
+        blinks: int = 3,
+        period: float = 1.0,
+    ) -> str:
         command = Command(
             id=ulid_now(),
             action=action,

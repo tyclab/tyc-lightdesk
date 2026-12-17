@@ -1,0 +1,26 @@
+# The control table: per row a control (an event entity; a sensor is never a hand) and its kind of press, what the
+# press causes on which lamps, who carries it out, whether a card asks the same, and whether it takes a hold.
+controls:
+  stairs_off:
+    event: event.stairs_dimmer_button_1
+    press: short_release
+    look: "off"
+    lamps: stairs
+    source: wall_dimmer
+    slot: hand
+    by: bridge # the dimmer's bridge carries the press out itself
+    card: true # a card asks the same press: tyc_lightdesk.press
+    hold:
+      presence: binary_sensor.stairs_presence
+      clear: {minutes: 10} # after the stairs read nobody
+  library_off:
+    event: event.library_remote
+    press: "off"
+    look: "off"
+    lamps: library
+    source: library_remote
+    slot: hand
+    by: engine # the remote reaches Home Assistant only
+    hold:
+      presence: binary_sensor.library_presence
+      clear: {minutes: 10}

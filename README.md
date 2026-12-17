@@ -4,9 +4,9 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Status: under construction. This version loads and checks its tables, takes wishes and commands, and sends each
-lamp's winner through one queue per bridge or board, reading each send's answer. What the engine shall do is written
-in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
+Status: under construction. This version loads and checks its tables, takes wishes and commands, sends each lamp's
+winner through one queue per bridge or board, reading each send's answer, and holds lamps a hand switched. What the
+engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
 
@@ -28,7 +28,7 @@ action takes no data.
 
 ## Tables
 
-The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of seven
+The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of eight
 sections. A section may be split over several files, but a name may stand in only one; `slots` stands in one file.
 
 The example below is the made-up home of the tests.
@@ -59,6 +59,7 @@ sources:
   away_mode: {slots: [away]}
   show_player: {slots: [stream]}
   wall_dimmer: {slots: [hand]}
+  library_remote: {slots: [hand]}
   stairs_motion: {slots: [rule]}
   dusk_rule: {slots: [rule]}
 
@@ -103,6 +104,33 @@ steps:
 # seconds. When it falls, the lamps get the looks that win on them again.
 uptimes:
   board: sensor.atelier_board_uptime
+
+# The control table: per row a control (an event entity; a sensor is never a hand) and its kind of press, what the
+# press causes on which lamps, who carries it out, whether a card asks the same, and whether it takes a hold.
+controls:
+  stairs_off:
+    event: event.stairs_dimmer_button_1
+    press: short_release
+    look: "off"
+    lamps: stairs
+    source: wall_dimmer
+    slot: hand
+    by: bridge # the dimmer's bridge carries the press out itself
+    card: true # a card asks the same press: tyc_lightdesk.press
+    hold:
+      presence: binary_sensor.stairs_presence
+      clear: {minutes: 10} # after the stairs read nobody
+  library_off:
+    event: event.library_remote
+    press: "off"
+    look: "off"
+    lamps: library
+    source: library_remote
+    slot: hand
+    by: engine # the remote reaches Home Assistant only
+    hold:
+      presence: binary_sensor.library_presence
+      clear: {minutes: 10}
 ```
 
 An address is a room or a set, never a single lamp's entity: to address one lamp, name a set that holds it. Names
@@ -138,6 +166,12 @@ An uptime row names, for a room or a set, a `sensor` whose state is its lamps' u
 reboot while Home Assistant keeps them available. Name a sensor that reads the device itself: an integration's own
 boot time can move without a reboot.
 
+A control row names a press: the control's `event` entity and the kind of `press`, its event type. It names what the
+press causes, a `look` on `lamps`, with the `source` and `slot` of the hold it takes; who carries it out, the
+control's own `bridge` or the `engine`; whether a `card` asks the same press; and, under `hold`, the room's
+`presence` sensor and the time the room must read nobody, `clear`, before the hold ends. A row without `hold` takes
+none. See [Hands and holds](#hands-and-holds).
+
 YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
 
 ### Checks
@@ -147,14 +181,16 @@ every reason, each naming the file and the entry: at setup the engine does not s
 and the last good tables stay. Among the checks:
 
 - no key stands twice in one mapping of a file;
-- every section is one of the seven, every name is a name, and a name stands in one file only;
+- every section is one of the eight, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
 - an action call names its action under `action`, not by a template, and its templates compile;
 - a step names at least one amount, its amounts are amounts and its technologies names;
-- an uptime row's address is a room or a set, and its sensor a `sensor` entity.
+- an uptime row's address is a room or a set, and its sensor a `sensor` entity;
+- a control is an `event` entity, never a sensor; a press stands in one row; a row's look, lamps, source and slot
+  could be a wish, and its hold's presence is a `binary_sensor`.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
 while Home Assistant runs. It is checked at each send (see [Sending](#sending)).
@@ -262,6 +298,34 @@ wait on its target, so that a press is not kept behind a run of sends to many la
   starts, its state restored from before, does not count as come back; a look that won on it meanwhile goes out. An
   uptime sensor that reads no number keeps its last reading, also over a reload.
 - A command is dropped where its look is gone, or where Home Assistant cannot reach its lamps or its scene or select.
+
+## Hands and holds
+
+A hand is a row of the control table. A press is a new event of the row's control and kind. No press is: the state
+an event entity gets when Home Assistant starts, an event given back after the control was unavailable, an event from
+before the engine watched, and the same event again. The first new event after the control was unavailable is a press.
+A sensor is never a hand, and neither is a lamp that an app or a slider changes.
+
+At a press the engine sends the row's look as a recall where the row says `by: engine`; where the control's bridge
+carries the press out itself, the engine sends nothing. When the row takes a hold, the engine waits up to 5 seconds
+for the lamps' report: when every lamp it can reach reports off for a look of values that switch off, or on for any
+other look, the hold starts. A hold is a wish of the row's source in the row's slot, for the row's look on the row's
+lamps; the lamps that reported it count as showing it, so nothing is sent to them. A press that the lamps do not
+confirm in time, such as a short press with which the bridge steps to its next scene, takes no hold.
+
+A card asks a row's press with `tyc_lightdesk.press`, where the row says `card: true`. It counts as a press of the
+control: the engine sends the row's look, and the press takes the same hold.
+
+```yaml
+action: tyc_lightdesk.press
+data:
+  control: stairs_off
+```
+
+A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
+reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as
+unavailable, changes nothing. At a start, a hold whose end passed is over, a hold whose end is to come keeps it, and a
+hold without an end reads the room: someone, and it goes on; nobody, and it ends `clear` after the start.
 
 ## Requirements and tests
 

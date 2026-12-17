@@ -54,6 +54,7 @@ COMMAND_SCHEMA = vol.Schema(
     }
 )
 RELEASE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
+PRESS_SCHEMA = vol.Schema({vol.Required("control"): cv.string})
 DATA: HassKey[Lightdesk] = HassKey(DOMAIN)
 
 
@@ -123,8 +124,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(f"Command refused: {err}") from err
         return {"result": "queued", "id": command_id}
 
+    async def press(call: ServiceCall) -> ServiceResponse:
+        try:
+            await desk.async_press(call.data["control"])
+        except Refused as err:
+            raise ServiceValidationError(f"Press refused: {err}") from err
+        return {"result": "pressed"}
+
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "release", release, RELEASE_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "command", command, COMMAND_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "press", press, PRESS_SCHEMA, SupportsResponse.OPTIONAL)
     return True
