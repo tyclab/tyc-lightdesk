@@ -305,6 +305,16 @@ MISTAKES = {
         "sources:\n  doorbell: {slots: [hand], regardless: [ring]}\n",
         "more.yaml: sources.doorbell.regardless.0: value must be one of ['recall', 'signal', 'step', 'toggle']",
     ),
+    "a look over a stream that is no look": (
+        "more.yaml",
+        "sources:\n  doorbell: {slots: [hand], over_stream: [dark]}\n",
+        "more.yaml: sources.doorbell.over_stream: dark is no look",
+    ),
+    "a technology beside a stream that is no name": (
+        "more.yaml",
+        "sources:\n  doorbell: {slots: [stream], beside: [Hue Bridge]}\n",
+        "more.yaml: sources.doorbell.beside.0: 'Hue Bridge' is no name",
+    ),
     "a list as a key": (
         "more.yaml",
         "rooms:\n  ? [a, b]\n  : [light.cellar]\n",

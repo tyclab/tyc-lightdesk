@@ -198,6 +198,18 @@ class PressTests(HoldCase):
             (hold.source, hold.look, hold.presence), ("library_remote", "off", "binary_sensor.library_presence")
         )
 
+    async def test_a_press_the_engine_carries_out_over_a_stream(self) -> None:
+        """The remote's off is a look its row lets write over a stream: it reaches the shelf the stream drives too,
+        and its hold wins there."""
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", {"brightness": 180})
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
+        await self.settle()
+        self.press(REMOTE, "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": [lamp]}) for lamp in LIBRARY])
+        self.assertEqual(self.desk.winner("light.library_shelf").source, "library_remote")
+
     async def test_a_card_asks_only_a_row_that_says_so(self) -> None:
         cases = {
             "an unknown control": ("cellar_off", "'cellar_off' is no control"),

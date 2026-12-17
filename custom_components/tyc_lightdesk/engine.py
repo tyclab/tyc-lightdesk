@@ -19,6 +19,10 @@ A hand is a row of the control table. A press is a new event of the row's contro
 report what the row causes, the press takes a hold: a wish of the row's source with an end that is stored, none while
 the row's room reads someone and the row's time after it read nobody. Where the control's bridge carries the press out,
 only a report after the press counts; where the engine does, its recall must have been sent to every target.
+
+A stream reserves its lamps before its first frame and holds them, stored, until its player reports for the same
+session and arm that it stopped; an answer without an armed state releases nothing. The lamps it darkens get an off;
+the picture they showed before is kept in the store where the reservation asks for it, and given back at the release.
 """
 
 from __future__ import annotations
@@ -54,7 +58,20 @@ from homeassistant.util.ulid import ulid_now
 
 from .send import REFUSED, SENT, Answer, Call, async_send, calls_for, describe, entity_of, gone, reachable, target_of
 from .tables import ACTIONS, Control, Look, Tables, check, read_folder
-from .wishes import BACKGROUND, STANDING, Decision, Wish, decide, look_misfits, why_not
+from .wishes import (
+    ARMED,
+    BACKGROUND,
+    STANDING,
+    UNKNOWN,
+    Decision,
+    Reservation,
+    Wish,
+    decide,
+    lamps_of,
+    look_misfits,
+    reservation_misfits,
+    why_not,
+)
 
 LOGGER = logging.getLogger(__package__)
 STORE_VERSION = 1
@@ -71,6 +88,24 @@ class Refused(Exception):
 class LookSend:
     wish: str
     lamps: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DarkSend:
+    """The off a reservation gives the lamps it darkens."""
+
+    reservation: str
+    lamps: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PictureSend:
+    """What a darkened lamp showed before its reservation, given back at the release."""
+
+    lamp: str
+    picture: dict[str, Any]
+    after: str | None
+    """The wish that wins on the lamp, as it did at the reserve; the picture goes out only while it still wins."""
 
 
 @dataclass(frozen=True)
@@ -123,7 +158,7 @@ class Queue:
     """One target's queue: commands go ahead of sends."""
 
     commands: deque[Part] = field(default_factory=deque)
-    sends: deque[LookSend | LevelSend] = field(default_factory=deque)
+    sends: deque[LookSend | LevelSend | DarkSend | PictureSend] = field(default_factory=deque)
     task: asyncio.Task | None = None
 
 
@@ -173,10 +208,15 @@ class Lightdesk:
         """Lamps that went unavailable, not by a start of their integration: they get their look again when back."""
         self.levels: dict[str, tuple[int, str | None]] = {}
         """Per lamp, a kept level and the wish whose look it waits for, until that look is shown."""
+        self.pictures: dict[str, PictureSend] = {}
+        """Per lamp, the picture a released stream gives back, until it has gone out: no look of its wish goes to the
+        lamp before it, and where that look goes out whole and is on its way, the picture follows it."""
         self.turns: dict[str, asyncio.Lock] = {}
         """Per target, its turn: held by the send that runs on it."""
         self.dropped: list[Wish] = []
         """Wishes dropped at the setup, whose kept levels go back once Home Assistant has started."""
+        self.reservations: dict[str, Reservation] = {}
+        """Per source, its stream's reservation."""
 
     # The tables
 
@@ -206,6 +246,10 @@ class Lightdesk:
             if reason := why_not(tables, wish):
                 LOGGER.info("Wish %s of %s dropped by the reload: %s", wish.id, wish.source, reason)
                 dropped.append(self._remove(wish.id))
+        for reservation in list(self.reservations.values()):
+            if reason := reservation_misfits(tables, reservation):
+                LOGGER.info("Reservation of %s dropped by the reload: %s", reservation.source, reason)
+                self._let_go(self.reservations.pop(reservation.source), restore=False)
         if self.started:
             self._watch()
         self._decide(dropped)
@@ -227,7 +271,14 @@ class Lightdesk:
                 self.dropped.append(wish)
                 continue
             self.wishes[wish.id] = wish
-        self.decision = decide(self.tables, self.wishes.values())
+        for item in data.get("reservations", []):
+            reservation = Reservation.from_dict(item)
+            if reason := reservation_misfits(self.tables, reservation):
+                LOGGER.info("Reservation of %s dropped at the start: %s", reservation.source, reason)
+                self._let_go(reservation, restore=False)
+                continue
+            self.reservations[reservation.source] = reservation
+        self.decision = self._decision()
         async_at_started(self.hass, self._async_started)
 
     async def _async_started(self, hass: HomeAssistant) -> None:
@@ -259,6 +310,7 @@ class Lightdesk:
             "seq": self.seq,
             "wishes": [wish.as_dict() for wish in self.wishes.values()],
             "shown": self.shown,
+            "reservations": [reservation.as_dict() for reservation in self.reservations.values()],
         }
 
     async def _save(self) -> None:
@@ -318,7 +370,7 @@ class Lightdesk:
             ended.append(old)
         self.wishes[wish.id] = wish
         # Lamps that show its look already count as shown, where it wins on them.
-        winning = decide(self.tables, self.wishes.values()).shows.get(wish.id, ())
+        winning = self._decision().shows.get(wish.id, ())
         for lamp in shown:
             if lamp in winning:
                 self.shown[lamp] = wish.id
@@ -429,15 +481,28 @@ class Lightdesk:
         A wish that ended and kept levels gives each lamp its level back, after the look that wins on the lamp then;
         not where that look is of values, which set the brightness themselves.
         """
-        self.decision = decide(self.tables, self.wishes.values())
+        self.decision = self._decision()
         if not self.started:
             self.dropped.extend(ended or ())
             return
+        # A kept picture goes only while the wish it was kept beside wins on its lamp.
+        self.pictures = {
+            lamp: item for lamp, item in self.pictures.items() if self.decision.winners.get(lamp) == item.after
+        }
+        painting = {(item.after, lamp) for lamp, item in self.pictures.items()}
         for wish_id, lamps in self.decision.shows.items():
+            if (reservation := self._reservation(wish_id)) is not None:
+                self._darken(reservation, lamps)
+                continue
             wish = self.wishes[wish_id]
             look = self.tables.looks[wish.look]
-            # A lamp Home Assistant cannot reach is not due: it gets the look when it comes back.
-            due = tuple(lamp for lamp in lamps if self.shown.get(lamp) != wish_id and reachable(self.hass, lamp))
+            # A lamp Home Assistant cannot reach is not due: it gets the look when it comes back. Nor is a lamp whose
+            # kept picture this wish's look would only overwrite.
+            due = tuple(
+                lamp
+                for lamp in lamps
+                if self.shown.get(lamp) != wish_id and (wish_id, lamp) not in painting and reachable(self.hass, lamp)
+            )
             if not look.again:
                 due = tuple(lamp for lamp in due if lamp not in wish.sent_to)
             if look.kind != "values":
@@ -459,6 +524,8 @@ class Lightdesk:
                     continue  # another look went out over it, or its own is still on the way
                 del wish.kept[lamp]
                 after = self.decision.winners.get(lamp)
+                if after is not None and after not in self.wishes:
+                    continue  # a stream holds the lamp now
                 if after is None or self.tables.looks[self.wishes[after].look].kind != "values":
                     self.levels[lamp] = (level, after)
                     self._give_level(lamp)
@@ -472,6 +539,39 @@ class Lightdesk:
             del self.levels[lamp]
             self._put(target_of(self.hass, lamp), LevelSend(lamp, level, after))
 
+    def _decision(self) -> Decision:
+        return decide(self.tables, self.wishes.values(), self.reservations.values(), self._beside())
+
+    def _beside(self) -> frozenset[tuple[str, str]]:
+        """(reservation, lamp) where the stream runs and its source's row lets a look that goes out whole pass."""
+        registry = er.async_get(self.hass)
+        pairs = set()
+        for reservation in self.reservations.values():
+            allowed = self.tables.beside.get(reservation.source, ())
+            if reservation.answer != ARMED or not allowed:
+                continue
+            for lamp in reservation.streamed(self.tables):
+                if (entry := registry.async_get(lamp)) is not None and entry.platform in allowed:
+                    pairs.add((reservation.id, lamp))
+        return frozenset(pairs)
+
+    def _reservation(self, holder: str) -> Reservation | None:
+        return next((reservation for reservation in self.reservations.values() if reservation.id == holder), None)
+
+    @callback
+    def _darken(self, reservation: Reservation, lamps: tuple[str, ...]) -> None:
+        """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off."""
+        streamed = set(reservation.streamed(self.tables))
+        due: dict[str, list[str]] = {}
+        for lamp in lamps:
+            if lamp in streamed:
+                self.shown.pop(lamp, None)
+            elif self.shown.get(lamp) != reservation.id and (reservation.id, lamp) not in self.queued:
+                due.setdefault(target_of(self.hass, lamp), []).append(lamp)
+        for target, group in due.items():
+            self.queued.update((reservation.id, lamp) for lamp in group)
+            self._put(target, DarkSend(reservation.id, tuple(group)))
+
     def _target(self, look: Look, lamps: tuple[str, ...]) -> str:
         """The queue of a look that goes out whole: its scene's or preset's target, or its lamps' targets together."""
         if entity := entity_of(look):
@@ -479,7 +579,7 @@ class Lightdesk:
         return " ".join(sorted({target_of(self.hass, lamp) for lamp in lamps}))
 
     @callback
-    def _put(self, target: str, item: LookSend | LevelSend | Part) -> None:
+    def _put(self, target: str, item: LookSend | LevelSend | DarkSend | PictureSend | Part) -> None:
         queue = self.queues.setdefault(target, Queue())
         if isinstance(item, Part):
             queue.commands.append(item)
@@ -503,6 +603,10 @@ class Lightdesk:
                         await self._send_look(target, item)
                     elif isinstance(item, LevelSend):
                         await self._send_level(target, item)
+                    elif isinstance(item, DarkSend):
+                        await self._send_dark(target, item)
+                    elif isinstance(item, PictureSend):
+                        await self._send_picture(target, item)
                     else:
                         await self._run(target, item)
             except Exception:
@@ -582,6 +686,8 @@ class Lightdesk:
             self.shown[lamp] = wish.id
             if lamp in self.levels:
                 self._give_level(lamp)
+            if (picture := self.pictures.get(lamp)) is not None and picture.after == wish.id:
+                self._put(target_of(self.hass, lamp), picture)
         # A look that goes out whole went out once for all its lamps, also those Home Assistant could not reach.
         wish.sent_to.update(lamps if look.kind == "values" else showing)
         return wish
@@ -598,6 +704,220 @@ class Lightdesk:
         if item.after is not None and self.shown.get(item.lamp) != item.after:
             return
         await self._send(target, [("light", "turn_on", {"brightness": item.level}, {"entity_id": [item.lamp]})])
+
+    async def _send_dark(self, target: str, item: DarkSend) -> None:
+        """As for a look, the engine decides again once the off went out: the reservation may have ended while it was
+        on the way."""
+        answer = None
+        try:
+            showing = self.decision.shows.get(item.reservation, ())
+            lamps = tuple(lamp for lamp in item.lamps if lamp in showing and reachable(self.hass, lamp))
+            if lamps:
+                answer = await self._send(target, [("light", "turn_off", {}, {"entity_id": list(lamps)})])
+        finally:
+            self.queued -= {(item.reservation, lamp) for lamp in item.lamps}
+        if answer is None or answer.answer != SENT:
+            return
+        for lamp in lamps:
+            self.shown[lamp] = item.reservation
+        self._decide()
+        await self._save()
+
+    async def _send_picture(self, target: str, item: PictureSend) -> None:
+        """A kept picture goes out while its lamp is in the tables and the wish it was kept beside still wins. Then the
+        engine decides again: where the picture did not go out, the lamp gets the look of its winner."""
+        try:
+            if (
+                all(item.lamp not in lamps for lamps in self.tables.rooms.values())
+                or self.decision.winners.get(item.lamp) != item.after
+                or not reachable(self.hass, item.lamp)
+            ):
+                return
+            values = {key: value for key, value in item.picture.items() if key != "state"}
+            action = "turn_on" if item.picture["state"] == STATE_ON else "turn_off"
+            answer = await self._send(target, [("light", action, values, {"entity_id": [item.lamp]})])
+            if answer.answer == SENT and item.after is not None:
+                self.shown[item.lamp] = item.after
+        finally:
+            if self.pictures.get(item.lamp) is item:
+                del self.pictures[item.lamp]
+        self._decide()
+        await self._save()
+
+    # Streams
+
+    async def async_reserve(
+        self,
+        *,
+        source: str,
+        session: str,
+        arm: str,
+        address: str,
+        darken: str | None = None,
+        keep: bool = False,
+    ) -> dict[str, Any]:
+        """Reserve a stream's lamps for one session and arm, before its first frame; refuse it with the reason.
+
+        The reservation takes its source's highest slot. A new arm of the source replaces the reservation of the arm
+        before, whose lamps stay reserved until an answer settles the new arm. Answers which lamps a higher slot holds.
+        """
+        if source not in self.tables.sources:
+            raise Refused(f"{source!r} is no source")
+        rank = {slot: index for index, slot in enumerate(self.tables.slots)}
+        old = self.reservations.get(source)
+        reservation = Reservation(
+            id=ulid_now(),
+            seq=self.seq + 1,
+            source=source,
+            slot=min(self.tables.sources[source], key=rank.__getitem__),
+            session=session,
+            arm=arm,
+            address=address,
+            darken=darken,
+            keep=keep,
+        )
+        if reason := reservation_misfits(self.tables, reservation):
+            raise Refused(reason)
+        if old is not None and (old.session, old.arm, old.address, old.darken, old.keep) == (
+            session,
+            arm,
+            address,
+            darken,
+            keep,
+        ):
+            return self._reserved(old)  # asked again
+        self.seq = reservation.seq
+        if old is not None:
+            del self.reservations[source]
+            reservation.previous = tuple(dict.fromkeys((old.address, *old.previous)))
+            darkened = set(reservation.darkened(self.tables))
+            if keep:
+                reservation.picture = {lamp: kept for lamp, kept in old.picture.items() if lamp in darkened}
+            old.picture = {lamp: kept for lamp, kept in old.picture.items() if lamp not in reservation.picture}
+            for lamp, holder in self.shown.items():
+                if holder == old.id and lamp in darkened:
+                    self.shown[lamp] = reservation.id
+        if keep:
+            before = self._decision()
+            for lamp in reservation.darkened(self.tables):
+                if lamp in reservation.picture:
+                    continue
+                if (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF):
+                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": picture_of(state)}
+        self.reservations[source] = reservation
+        LOGGER.info(
+            "Stream of %s reserved for session %s, arm %s: %s%s",
+            source,
+            session,
+            arm,
+            address,
+            f", darkening {darken}" if darken else "",
+        )
+        if old is not None:
+            self._let_go(old, restore=True)
+        else:
+            self._decide()
+        await self._save()
+        return self._reserved(reservation)
+
+    def _reserved(self, reservation: Reservation) -> dict[str, Any]:
+        answer: dict[str, Any] = {"result": "reserved", "id": reservation.id}
+        lost = {
+            lamp: f"held by {holder.source} in slot {holder.slot}"
+            for lamp in reservation.lamps(self.tables)
+            if (holder := self.winner(lamp)) is not None and holder.id != reservation.id
+        }
+        if lost:
+            answer["waits"] = lost
+        return answer
+
+    async def async_released(
+        self, *, source: str, session: str, arm: str, armed: Any = None, restore: bool = True
+    ) -> dict[str, Any]:
+        """What a stream's player answered for a session and an arm.
+
+        `armed` false: the stream stopped, its lamps come back. True: it runs. Anything else, or none: unknown, and the
+        lamps stay reserved. An answer for another session or arm than the source's reservation changes nothing.
+        """
+        reservation = self.reservations.get(source)
+        if reservation is None or (reservation.session, reservation.arm) != (session, arm):
+            why = (
+                f"the reservation of {source} is for session {reservation.session}, arm {reservation.arm}"
+                if reservation
+                else f"{source} holds no reservation"
+            )
+            LOGGER.info("Answer for session %s, arm %s of %s changes nothing: %s", session, arm, source, why)
+            return {"result": "nothing", "why": why}
+        if not isinstance(armed, bool):
+            reservation.answer = UNKNOWN
+            LOGGER.warning(
+                "Stream of %s, session %s, arm %s: its player's answer has no armed state; its lamps stay reserved",
+                source,
+                session,
+                arm,
+            )
+            self._decide()
+            await self._save()
+            return {"result": UNKNOWN}
+        if armed:
+            reservation.answer = ARMED
+            reservation.previous = ()
+            self._decide()
+            await self._save()
+            return {"result": ARMED}
+        del self.reservations[source]
+        LOGGER.info("Stream of %s, session %s, arm %s stopped: its lamps come back", source, session, arm)
+        self._let_go(reservation, restore=restore)
+        await self._save()
+        return {"result": "released"}
+
+    @callback
+    def _let_go(self, reservation: Reservation, restore: bool) -> None:
+        """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
+        picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
+        lamp is still dark by it and the wish that won on it at the reserve wins again. Where that wish's look goes out
+        whole to other lamps of it, the picture follows that look."""
+        self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
+        self.decision = self._decision()
+        darkened = set(reservation.darkened(self.tables))
+        reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
+        given = []
+        for lamp, kept in reservation.picture.items() if restore else ():
+            after = self.decision.winners.get(lamp)
+            if self.shown.get(lamp) != reservation.id or after != kept["winner"]:
+                continue
+            if after is not None and after not in self.wishes:
+                continue
+            self.pictures[lamp] = PictureSend(lamp, kept["state"], after)
+            given.append(lamp)
+        self._decide()
+        for lamp in given:
+            if (picture := self.pictures.get(lamp)) is not None and (picture.after, lamp) not in self.queued:
+                self._put(target_of(self.hass, lamp), picture)
+
+    def why_waiting(self) -> dict[str, dict[str, str]]:
+        """Per wish, the lamps of its address it does not show, and why."""
+        why: dict[str, dict[str, str]] = {}
+        for wish in self.wishes.values():
+            showing = set(self.decision.shows.get(wish.id, ()))
+            for lamp in lamps_of(self.tables, wish):
+                if lamp in showing:
+                    continue
+                holder = self.winner(lamp)
+                if isinstance(holder, Reservation):
+                    state = {ARMED: "it runs", UNKNOWN: "its player's state is unknown"}.get(
+                        holder.answer, "no answer yet"
+                    )
+                    reason = (
+                        f"reserved by the stream of {holder.source} (session {holder.session}, arm {holder.arm}; "
+                        f"{state})"
+                    )
+                elif holder is not None and holder.id != wish.id:
+                    reason = f"held by {holder.source} in slot {holder.slot}"
+                else:
+                    reason = "its look goes out whole and waits for the others"
+                why.setdefault(wish.id, {})[lamp] = reason
+        return why
 
     # Lamps that come back
 
@@ -948,9 +1268,12 @@ class Lightdesk:
             every = self.tables.lamps(command.address)
             free = self._below(command, every)
             whole = command.action == "recall" and self.tables.looks[command.look].kind != "values"
+            # As for a wish's look that goes out whole: a running stream's row may let it pass beside the stream.
+            beside = self._beside() if whole else frozenset()
+            held = [(self.decision.winners.get(lamp), lamp) for lamp in every if lamp not in free]
             if not free:
                 why = f"a higher slot holds every lamp of {command.address}"
-            elif whole and free != every:
+            elif whole and not all(pair in beside for pair in held):
                 why = f"look {command.look} goes out whole and a higher slot holds part of {command.address}"
             elif command.check == "lit" and not self._lit(free):
                 why = f"no lamp of {command.address} is lit"
@@ -996,12 +1319,20 @@ class Lightdesk:
 
     def _below(self, command: Command, lamps: tuple[str, ...]) -> tuple[str, ...]:
         """The lamps a command acts on: those where no wish of a slot above its source's highest slot wins, unless
-        the source's row names the command as one that acts regardless of rank."""
+        the source's row names the command as one that acts regardless of rank. A recall of a look the row lets
+        write over a stream acts on a stream's lamps too, as a wish of it would."""
         if command.action in self.tables.regardless.get(command.source, ()):
             return lamps
         rank = {slot: index for index, slot in enumerate(self.tables.slots)}
         own = min(rank[slot] for slot in self.tables.sources[command.source])
-        return tuple(lamp for lamp in lamps if (winner := self.winner(lamp)) is None or rank[winner.slot] >= own)
+        over = command.action == "recall" and command.look in self.tables.over_stream.get(command.source, ())
+        return tuple(
+            lamp
+            for lamp in lamps
+            if (winner := self.winner(lamp)) is None
+            or rank[winner.slot] >= own
+            or (over and isinstance(winner, Reservation))
+        )
 
     def _lit(self, lamps: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(lamp for lamp in lamps if (state := self.hass.states.get(lamp)) and state.state == "on")
@@ -1063,9 +1394,34 @@ class Lightdesk:
 
     # Read by the tests and, later, by the engine's entities
 
-    def winner(self, lamp: str) -> Wish | None:
-        wish_id = self.decision.winners.get(lamp)
-        return self.wishes.get(wish_id) if wish_id else None
+    def winner(self, lamp: str) -> Wish | Reservation | None:
+        holder = self.decision.winners.get(lamp)
+        if holder is None:
+            return None
+        return self.wishes.get(holder) or self._reservation(holder)
+
+
+COLOURS = {
+    "color_temp": "color_temp_kelvin",
+    "hs": "hs_color",
+    "xy": "xy_color",
+    "rgb": "rgb_color",
+    "rgbw": "rgbw_color",
+    "rgbww": "rgbww_color",
+}
+
+
+def picture_of(state: State) -> dict[str, Any]:
+    """What a lamp shows: off, or on with its brightness and the colour of its colour mode."""
+    if state.state != STATE_ON:
+        return {"state": STATE_OFF}
+    picture: dict[str, Any] = {"state": STATE_ON}
+    if (brightness := state.attributes.get("brightness")) is not None:
+        picture["brightness"] = brightness
+    colour = COLOURS.get(state.attributes.get("color_mode"))
+    if colour and (value := state.attributes.get(colour)) is not None:
+        picture[colour] = list(value) if isinstance(value, (list, tuple)) else value
+    return picture
 
 
 __all__ = ["BACKGROUND", "STANDING", "Lightdesk", "Refused"]

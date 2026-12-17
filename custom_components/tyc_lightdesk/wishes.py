@@ -3,6 +3,11 @@
 A wish names its slot, its look, an address of the tables, its source and its end (a time, a condition or none).
 On each lamp the highest slot wins; inside a slot a standing wish beats a background one, and the newer the better.
 A look that cannot be split shows only where its wish wins on every lamp it changes; until then it waits.
+
+A stream's reservation holds its lamps in its source's highest slot like a wish, and sends them nothing: the stream
+drives them. It also holds the lamps it darkens, which get an off. On a lamp a reservation holds, a wish of a source
+that may write over a stream wins. A look that cannot be split goes out beside a stream where the stream's source
+names the technology of the lamps it holds.
 """
 
 from __future__ import annotations
@@ -18,6 +23,11 @@ from .tables import Look, Tables
 
 STANDING = "standing"
 BACKGROUND = "background"
+
+
+RESERVED = "reserved"
+ARMED = "armed"
+UNKNOWN = "unknown"
 
 
 @dataclass
@@ -82,6 +92,65 @@ class Wish:
         )
 
 
+@dataclass
+class Reservation:
+    """A stream's hold on its lamps: one per source, for one session and one arm."""
+
+    id: str
+    seq: int
+    source: str
+    slot: str
+    session: str
+    arm: str
+    address: str
+    """The lamps the stream drives."""
+    previous: tuple[str, ...] = ()
+    """The addresses of the source's earlier arms that no answer has settled: they stay reserved until one does."""
+    darken: str | None = None
+    """The lamps outside the stream that the reservation switches off."""
+    keep: bool = False
+    picture: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Per darkened lamp, what it showed when it was reserved; kept only when the reservation asks for it."""
+    answer: str = RESERVED
+    """What the stream's player last said: reserved (nothing yet), armed, or unknown (an answer without its state)."""
+    kind: str = STANDING
+
+    def streamed(self, tables: Tables) -> tuple[str, ...]:
+        lamps: dict[str, None] = {}
+        for address in (self.address, *self.previous):
+            lamps.update(dict.fromkeys(tables.lamps(address) or ()))
+        return tuple(lamps)
+
+    def darkened(self, tables: Tables) -> tuple[str, ...]:
+        streamed = self.streamed(tables)
+        return tuple(lamp for lamp in tables.lamps(self.darken) or () if lamp not in streamed) if self.darken else ()
+
+    def lamps(self, tables: Tables) -> tuple[str, ...]:
+        return self.streamed(tables) + self.darkened(tables)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "seq": self.seq,
+            "source": self.source,
+            "slot": self.slot,
+            "session": self.session,
+            "arm": self.arm,
+            "address": self.address,
+            "previous": list(self.previous),
+            "darken": self.darken,
+            "keep": self.keep,
+            "picture": self.picture,
+            "answer": self.answer,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Reservation:
+        fields = {key: data[key] for key in cls.__dataclass_fields__ if key != "kind" and key in data}
+        fields["previous"] = tuple(fields.get("previous", ()))
+        return cls(**fields)
+
+
 def splittable(look: Look) -> bool:
     """Whether a look can go out to part of its lamps.
 
@@ -91,8 +160,22 @@ def splittable(look: Look) -> bool:
     return look.split and look.kind == "values"
 
 
-def lamps_of(tables: Tables, wish: Wish) -> tuple[str, ...]:
-    return tables.lamps(wish.address) or ()
+def lamps_of(tables: Tables, holder: Wish | Reservation) -> tuple[str, ...]:
+    if isinstance(holder, Reservation):
+        return holder.lamps(tables)
+    return tables.lamps(holder.address) or ()
+
+
+def reservation_misfits(tables: Tables, reservation: Reservation) -> str | None:
+    """Why the tables cannot take this reservation, or None."""
+    if reservation.source not in tables.sources:
+        return f"{reservation.source!r} is no source"
+    if reservation.slot not in tables.sources[reservation.source]:
+        return f"source {reservation.source} may not wish in slot {reservation.slot}"
+    for address in filter(None, (reservation.address, *reservation.previous, reservation.darken)):
+        if reason := tables.no_address(address):
+            return reason
+    return None
 
 
 def why_not(tables: Tables, wish: Wish) -> str | None:
@@ -126,32 +209,53 @@ def look_misfits(tables: Tables, name: str, address: str) -> str | None:
 @dataclass(frozen=True)
 class Decision:
     winners: dict[str, str]
-    """Per lamp, the id of the wish that wins on it."""
+    """Per lamp, the id of the wish or the reservation that wins on it."""
     shows: dict[str, tuple[str, ...]]
-    """Per wish, the lamps its look goes to."""
+    """Per wish, the lamps its look goes to; per reservation, the lamps it holds."""
     waits: dict[str, tuple[str, ...]]
     """Per wish whose look cannot be split, the lamps it waits for."""
 
 
-def decide(tables: Tables, wishes: Iterable[Wish]) -> Decision:
+def decide(
+    tables: Tables,
+    wishes: Iterable[Wish],
+    reservations: Iterable[Reservation] = (),
+    beside: frozenset[tuple[str, str]] = frozenset(),
+) -> Decision:
+    """The winner per lamp. `beside` holds (reservation, lamp) where a look that goes out whole may pass the stream."""
     wishes = list(wishes)
+    holders: list[Wish | Reservation] = [*wishes, *reservations]
     rank = {slot: index for index, slot in enumerate(tables.slots)}
-    best: dict[str, tuple[tuple[int, bool, int], Wish]] = {}
-    for wish in wishes:
-        key = (rank[wish.slot], wish.kind != STANDING, -wish.seq)
-        for lamp in lamps_of(tables, wish):
-            if lamp not in best or key < best[lamp][0]:
-                best[lamp] = (key, wish)
-    winners = {lamp: wish.id for lamp, (_, wish) in best.items()}
+
+    def key(holder: Wish | Reservation) -> tuple[int, bool, int]:
+        return (rank[holder.slot], holder.kind != STANDING, -holder.seq)
+
+    best: dict[str, Wish | Reservation] = {}
+    over: dict[str, Wish] = {}
+    for holder in holders:
+        for lamp in lamps_of(tables, holder):
+            if lamp not in best or key(holder) < key(best[lamp]):
+                best[lamp] = holder
+            if isinstance(holder, Wish) and holder.look in tables.over_stream.get(holder.source, ()):
+                if lamp not in over or key(holder) < key(over[lamp]):
+                    over[lamp] = holder
+    for lamp, holder in best.items():
+        if isinstance(holder, Reservation) and lamp in over:
+            best[lamp] = over[lamp]
+    winners = {lamp: holder.id for lamp, holder in best.items()}
     shows: dict[str, tuple[str, ...]] = {}
     waits: dict[str, tuple[str, ...]] = {}
-    for wish in wishes:
-        lamps = lamps_of(tables, wish)
-        mine = tuple(lamp for lamp in lamps if winners.get(lamp) == wish.id)
+    for holder in holders:
+        lamps = lamps_of(tables, holder)
+        mine = tuple(lamp for lamp in lamps if winners.get(lamp) == holder.id)
         if not mine:
             continue
-        if splittable(tables.looks[wish.look]) or len(mine) == len(lamps):
-            shows[wish.id] = mine
+        if isinstance(holder, Reservation) or splittable(tables.looks[holder.look]) or len(mine) == len(lamps):
+            shows[holder.id] = mine
+            continue
+        others = tuple(lamp for lamp in lamps if lamp not in mine)
+        if all((winners[lamp], lamp) in beside for lamp in others):
+            shows[holder.id] = mine
         else:
-            waits[wish.id] = tuple(lamp for lamp in lamps if lamp not in mine)
+            waits[holder.id] = others
     return Decision(winners=winners, shows=shows, waits=waits)

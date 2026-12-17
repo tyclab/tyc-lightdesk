@@ -1,0 +1,502 @@
+"""Streams: a reservation by handover, the player's answers for one session and arm, what may write over a stream,
+the kept picture of the lamps a reservation darkens, and a look that goes out whole beside a running stream.
+
+The example home's stream: the show player drives the show area, the library's shelf (on the library's bridge) and
+the atelier's board (on a board of its own). Its row lets a look that goes out whole pass beside its bridge lamps.
+"""
+
+from __future__ import annotations
+
+from homeassistant.exceptions import ServiceValidationError
+
+from custom_components.tyc_lightdesk import DATA
+from harness import EngineCase, put_home
+
+STAIRS = ["light.stairs_upper", "light.stairs_lower"]
+LIBRARY = ["light.library_ceiling", "light.library_reading", "light.library_shelf"]
+SHELF = "light.library_shelf"
+BOARD = "light.atelier_board"
+WARM_LOW = {"brightness": 60, "color_temp_kelvin": 2400}
+TIDE = ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"})
+DUSK = ("hue", "activate_scene", {"entity_id": "scene.library_dusk", "dynamic": True})
+
+
+def on(lamps: list[str], values: dict) -> list[tuple[str, str, dict]]:
+    return [("light", "turn_on", {"entity_id": [lamp], **values}) for lamp in lamps]
+
+
+def off(lamps: list[str]) -> list[tuple[str, str, dict]]:
+    return [("light", "turn_off", {"entity_id": [lamp]}) for lamp in lamps]
+
+
+class StreamCase(EngineCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        put_home(self.config_dir / "lightdesk")
+        await self.boot()
+
+    async def boot(self) -> None:
+        await self.add_targets()
+        self.lamps("off")
+        self.looks()
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+
+    @property
+    def desk(self):
+        return self.hass.data[DATA]
+
+    async def wish(self, **data) -> str:
+        answer = await self.call("wish", **data)
+        await self.settle()
+        return answer["id"]
+
+    async def reserve(self, arm: str = "a1", session: str = "s1", **data) -> dict:
+        data.setdefault("address", "show_area")
+        answer = await self.call("reserve", source="show_player", session=session, arm=arm, **data)
+        await self.settle()
+        return answer
+
+    async def answer(self, arm: str = "a1", session: str = "s1", **data) -> dict:
+        answer = await self.call("released", source="show_player", session=session, arm=arm, **data)
+        await self.settle()
+        return answer
+
+    async def reload(self) -> None:
+        await self.hass.services.async_call("tyc_lightdesk", "reload", blocking=True)
+        await self.settle()
+
+    def holder(self, lamp: str) -> str | None:
+        winner = self.desk.winner(lamp)
+        return winner.source if winner else None
+
+
+class HandoverTests(StreamCase):
+    async def test_a_reservation_sends_its_lamps_nothing(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.calls.take()
+        answer = await self.reserve()
+        self.assertEqual(answer["result"], "reserved")
+        self.assertNotIn("waits", answer)
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.holder(SHELF), "show_player")
+
+    async def test_the_player_gives_no_answer(self) -> None:
+        """An answer without an armed state is unknown: the reserved lamps wait and say why; the others go on."""
+        await self.reserve()
+        self.assertEqual(await self.answer(armed=None), {"result": "unknown"})
+        self.assertEqual(await self.answer(armed="maybe"), {"result": "unknown"})
+        wish_id = await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), on(LIBRARY[:2], WARM_LOW))
+        self.assertEqual(
+            self.desk.why_waiting()[wish_id],
+            {SHELF: "reserved by the stream of show_player (session s1, arm a1; its player's state is unknown)"},
+        )
+        self.assertEqual(self.holder(SHELF), "show_player")
+
+    async def test_a_disarm_while_an_arm_waits(self) -> None:
+        """The disarm's answer releases; the arm's acknowledgement that arrives afterwards releases nothing and
+        reserves nothing."""
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.reserve()
+        self.calls.take()
+        self.assertEqual(await self.answer(armed=False), {"result": "released"})
+        self.assertEqual(self.calls.take(), on([SHELF], WARM_LOW))
+        late = await self.answer(armed=True)
+        self.assertEqual(late, {"result": "nothing", "why": "show_player holds no reservation"})
+        self.assertEqual(self.desk.reservations, {})
+        self.assertEqual(self.holder(SHELF), "dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_an_older_disarmed_arrives_late(self) -> None:
+        """A disarmed for the arm before releases nothing of the arm after it, nor of another session."""
+        await self.reserve("a1")
+        await self.reserve("a2")
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.calls.take()
+        late = await self.answer("a1", armed=False)
+        self.assertEqual(late["result"], "nothing")
+        self.assertEqual(late["why"], "the reservation of show_player is for session s1, arm a2")
+        self.assertEqual((await self.answer("a2", "s0", armed=False))["result"], "nothing")
+        self.assertEqual(self.holder(SHELF), "show_player")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_stream_ends(self) -> None:
+        """Each lamp gets its winning wish of that moment once; what it showed before the stream is not restored."""
+        self.hass.states.async_set(SHELF, "on", {"brightness": 200})
+        await self.reserve()
+        await self.answer(armed=True)
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.calls.take()
+        self.assertEqual(await self.answer(armed=False), {"result": "released"})
+        self.assertEqual(self.calls.take(), on([SHELF], WARM_LOW))
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+
+    async def test_a_lamp_lit_before_the_stream_gets_its_look_again(self) -> None:
+        """A lamp whose winner is the same before and after the stream gets that look again: the stream drove it."""
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.reserve()
+        await self.answer(armed=True)
+        self.calls.take()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on([SHELF], WARM_LOW))
+
+    async def test_a_reservation_answers_what_a_higher_slot_holds(self) -> None:
+        await self.wish(slot="alarm", look="alarm_red", address="library", source="smoke_alarm")
+        answer = await self.reserve()
+        self.assertEqual(answer["waits"], {SHELF: "held by smoke_alarm in slot alarm"})
+        self.assertEqual(self.holder(BOARD), "show_player")
+        wish_id = await self.wish(slot="rule", look="warm_low", address="show_area", source="dusk_rule")
+        self.assertEqual(
+            self.desk.why_waiting()[wish_id],
+            {
+                SHELF: "held by smoke_alarm in slot alarm",
+                BOARD: "reserved by the stream of show_player (session s1, arm a1; no answer yet)",
+            },
+        )
+
+    async def test_the_same_reservation_asked_again(self) -> None:
+        first = await self.reserve()
+        self.assertEqual((await self.reserve())["id"], first["id"])
+
+    async def test_a_reservation_the_tables_cannot_take(self) -> None:
+        with self.assertRaisesRegex(ServiceValidationError, "no room or set is named 'stage'"):
+            await self.reserve(address="stage")
+        with self.assertRaisesRegex(ServiceValidationError, "'film_player' is no source"):
+            await self.call("reserve", source="film_player", session="s1", arm="a1", address="show_area")
+
+    async def test_a_new_arm_keeps_the_area_before_until_it_is_settled(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        await self.reserve("a1")
+        await self.reserve("a2", address="reading_corner")
+        self.calls.take()
+        self.assertEqual(self.holder(BOARD), "show_player")
+        await self.answer("a2", armed=True)
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertEqual(self.holder(BOARD), "dusk_rule")
+        self.assertEqual(self.holder(SHELF), "show_player")
+
+    async def test_a_reservation_survives_a_restart(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.reserve()
+        await self.answer(armed=True)
+        await self.kill_and_start()
+        await self.boot()
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.holder(SHELF), "show_player")
+        self.assertEqual(await self.answer(armed=False), {"result": "released"})
+        self.assertEqual(self.calls.take(), on([SHELF], WARM_LOW))
+
+    async def test_a_reload_drops_a_reservation_the_tables_no_longer_take(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.reserve()
+        self.calls.take()
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        text = rooms.read_text(encoding="utf-8")
+        rooms.write_text(text.replace("  show_area: [light.library_shelf, light.atelier_board]\n", ""), "utf-8")
+        await self.reload()
+        self.assertEqual(self.desk.reservations, {})
+        self.assertEqual(self.calls.take(), on([SHELF], WARM_LOW))
+
+    async def test_a_reservation_takes_its_sources_highest_slot(self) -> None:
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        text = slots.read_text(encoding="utf-8")
+        slots.write_text(text.replace("show_player: {slots: [stream]", "show_player: {slots: [rule, stream]"), "utf-8")
+        await self.reload()
+        await self.reserve()
+        self.assertEqual(self.desk.reservations["show_player"].slot, "stream")
+        slots.write_text(text.replace("show_player: {slots: [stream]", "show_player: {slots: [rule]"), "utf-8")
+        await self.reload()
+        self.assertEqual(self.desk.reservations, {})
+
+    async def test_a_refused_off_goes_again_at_the_next_decision(self) -> None:
+        self.calls.refuse("light", "turn_off")
+        await self.reserve(darken="stairs")
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS})])
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.assertIn(("light", "turn_off", {"entity_id": STAIRS}), self.calls.take())
+
+    async def test_a_kept_level_that_ends_on_a_darkened_lamp(self) -> None:
+        """A wish that kept a level ends while its lamps' off is on its way: the stream holds them, no level goes."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 150})
+        answer = await self.call(
+            "wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion", keep_level=True
+        )
+        await self.settle()
+        self.calls.take()
+        entered, release = self.calls.hold("light", "turn_off")
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area", darken="stairs")
+        await entered.wait()
+        await self.call("release", id=answer["id"])
+        release.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS})])
+
+    async def test_a_release_while_the_off_is_on_its_way(self) -> None:
+        """The stream ends while its off to the stairs is on the way: once it is out, the stairs get the rule's look
+        again."""
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        entered, release = self.calls.hold("light", "turn_off")
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area", darken="stairs")
+        await entered.wait()
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        release.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS}), *on(STAIRS, WARM_LOW)])
+
+
+class OverStreamTests(StreamCase):
+    async def test_a_hands_off_writes_over_a_stream(self) -> None:
+        """The library remote's off is a row of what may write over a stream; a rule's look and its other looks
+        are not."""
+        await self.reserve()
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.wish(slot="hand", look="warm_low", address="library", source="library_remote")
+        self.assertEqual(self.holder(SHELF), "show_player")
+        self.calls.take()
+        await self.wish(slot="hand", look="off", address="library", source="library_remote")
+        self.assertEqual(self.calls.take(), off(LIBRARY))
+        self.assertEqual(self.holder(SHELF), "library_remote")
+        self.assertEqual(self.holder(BOARD), "show_player")
+
+    async def test_a_command_keeps_to_a_stream(self) -> None:
+        self.hass.states.async_set(SHELF, "on", {"brightness": 200})
+        await self.reserve()
+        await self.call("command", action="toggle", address="reading_corner", source="wall_dimmer")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_on", {"entity_id": ["light.library_reading"]})])
+
+
+class BesideTests(StreamCase):
+    async def test_a_scene_waits_for_a_reserved_lamp_until_the_stream_runs(self) -> None:
+        await self.reserve()
+        wish_id = await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+        whole = "its look goes out whole and waits for the others"
+        self.assertEqual(
+            self.desk.why_waiting()[wish_id],
+            {
+                "light.library_ceiling": whole,
+                "light.library_reading": whole,
+                SHELF: "reserved by the stream of show_player (session s1, arm a1; no answer yet)",
+            },
+        )
+        await self.answer(armed=True)
+        self.assertEqual(self.calls.take(), [DUSK])
+        self.assertEqual(self.holder(SHELF), "show_player")
+
+    async def test_a_technology_the_row_does_not_name_lets_nothing_pass(self) -> None:
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        slots.write_text(slots.read_text(encoding="utf-8").replace("beside: [hue]", "beside: [wled]"), "utf-8")
+        await self.reload()
+        await self.reserve()
+        await self.answer(armed=True)
+        await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_recall_of_a_scene_beside_a_running_stream(self) -> None:
+        await self.reserve()
+        await self.answer(armed=True)
+        self.calls.take()
+        await self.call("command", action="recall", look="library_dusk", address="library", source="wall_dimmer")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [DUSK])
+
+
+class PictureTests(StreamCase):
+    LIT = {"brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000}
+
+    async def test_an_arm_with_the_picture_kept(self) -> None:
+        """The stairs go dark at the arm and show at the disarm what they showed before, across a reload and a
+        restart."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS})])
+        await self.reload()
+        await self.kill_and_start()
+        await self.boot()
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(await self.answer(armed=False), {"result": "released"})
+        self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_a_release_that_declines_the_picture(self) -> None:
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        await self.answer(armed=False, restore=False)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_wish_that_won_meanwhile_beats_the_picture(self) -> None:
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+
+    async def test_a_wish_after_the_release_beats_a_queued_picture(self) -> None:
+        """The upper lamp's picture is on its way when a rule wishes the stairs lit: the lower lamp's picture, still
+        queued behind it, does not go."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        entered, release = self.calls.hold("light", "turn_on", STAIRS[0])
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        await entered.wait()
+        await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        release.set()
+        await self.settle()
+        picture = {"brightness": 100, "color_temp_kelvin": 3000}
+        self.assertEqual(self.calls.take(), on(STAIRS[:1], picture) + on(STAIRS, WARM_LOW))
+
+    async def test_a_new_arm_keeps_the_picture_and_the_dark(self) -> None:
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve("a1", darken="stairs", keep=True)
+        self.calls.take()
+        await self.reserve("a2", darken="stairs", keep=True)
+        self.assertEqual(self.calls.take(), [])
+        await self.answer("a2", armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_a_new_arm_that_darkens_less_gives_the_rest_back(self) -> None:
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve("a1", darken="stairs", keep=True)
+        self.calls.take()
+        await self.reserve("a2", keep=True)
+        self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_the_streams_own_lamps_keep_no_picture(self) -> None:
+        self.hass.states.async_set(SHELF, "on", self.LIT)
+        await self.reserve(darken="library", keep=True)
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": LIBRARY[:2]})])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), off(LIBRARY[:2]))
+
+    async def test_a_lamp_a_higher_slot_holds_gets_no_picture(self) -> None:
+        """The alarm holds the stairs for the whole stream: the stream never darkened them, and the release sends
+        them nothing over the alarm's look."""
+        await self.wish(slot="alarm", look="alarm_red", address="stairs", source="smoke_alarm")
+        self.calls.take()
+        await self.reserve(darken="stairs", keep=True)
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_an_off_that_did_not_go_out_leaves_no_picture_to_give_back(self) -> None:
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        self.calls.refuse("light", "turn_off")
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_refused_picture_gives_way_to_the_winner(self) -> None:
+        """The stairs' pictures are refused: the stairs get the rule's look, not the dark."""
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        self.calls.refuse("light", "turn_on", times=2)
+        await self.answer(armed=False)
+        picture = {"brightness": 100, "color_temp_kelvin": 3000}
+        self.assertEqual(self.calls.take(), on(STAIRS, picture) + on(STAIRS, WARM_LOW))
+
+    async def test_a_picture_follows_the_scene_that_goes_out_whole(self) -> None:
+        """The library's scene goes out again for the shelf the stream drove; the pictures of the lamps it darkened
+        come after it."""
+        await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="library", keep=True)
+        self.calls.take()
+        await self.answer(armed=False)
+        picture = {"brightness": 100, "color_temp_kelvin": 3000}
+        self.assertEqual(self.calls.take(), [DUSK, *on(LIBRARY[:2], picture)])
+
+    async def test_a_picture_whose_wish_lost_meanwhile_stays_behind(self) -> None:
+        """The pictures wait for the library's scene, which waits behind the alarm's toggle; a hand's look takes the
+        library meanwhile and goes out. When the scene wins again, it comes without the old pictures."""
+        await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="library", keep=True)
+        entered, release = self.calls.hold("light", "turn_off", SHELF)
+        await self.call("command", action="toggle", address="library", source="smoke_alarm")
+        await entered.wait()
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        hand = (await self.call("wish", slot="hand", look="warm_low", address="library", source="wall_dimmer"))["id"]
+        release.set()
+        await self.settle()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [DUSK])
+
+    async def test_a_picture_goes_only_to_a_lamp_still_darkened(self) -> None:
+        """A reload takes the lower stairs out of the tables while the stream darkens them: neither its queued
+        picture nor a later one goes out."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        text = rooms.read_text(encoding="utf-8")
+        entered, release = self.calls.hold("light", "turn_on", STAIRS[0])
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        await entered.wait()
+        rooms.write_text(text.replace(f"[{', '.join(STAIRS)}]", f"[{STAIRS[0]}]"), encoding="utf-8")
+        await self.reload()
+        release.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(STAIRS[:1], {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_a_lamp_that_left_the_darkened_set_gets_no_picture(self) -> None:
+        """A reload takes the shelf out of the reading corner the stream darkens: only the reading lamp gets its
+        picture back."""
+        for lamp in LIBRARY[1:]:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(address="board", darken="reading_corner", keep=True)
+        self.calls.take()
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        text = rooms.read_text(encoding="utf-8")
+        rooms.write_text(text.replace(f"[{', '.join(LIBRARY[1:])}]", f"[{LIBRARY[1]}]"), encoding="utf-8")
+        await self.reload()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on(LIBRARY[1:2], {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_a_release_while_the_kept_off_is_on_its_way(self) -> None:
+        """The stream ends before its off reached the stairs: they were not dark by it at the release, so the off
+        that arrives after it gives way to the rule's look, and a later decision sends them nothing."""
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        self.calls.take()
+        entered, release = self.calls.hold("light", "turn_off")
+        await self.call(
+            "reserve", source="show_player", session="s1", arm="a1", address="show_area", darken="stairs", keep=True
+        )
+        await entered.wait()
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        release.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS}), *on(STAIRS, WARM_LOW)])
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_darkened_lamps_without_a_picture_get_their_winner(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await self.reserve(darken="stairs")
+        self.assertEqual(self.calls.take()[-1], ("light", "turn_off", {"entity_id": STAIRS}))
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
