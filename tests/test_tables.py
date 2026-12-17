@@ -199,6 +199,11 @@ MISTAKES = {
         "steps:\n  half:\n    amount: {Hue: 50%}\n",
         "more.yaml: steps.half.amount: 'Hue' is no name",
     ),
+    "a step amount that names no technology": (
+        "more.yaml",
+        "steps:\n  half:\n    amount: {}\n",
+        "more.yaml: steps.half.amount: names no amount",
+    ),
     "a step up that reaches neither lit nor all lamps": (
         "more.yaml",
         "steps:\n  half:\n    amount: 50%\n    up: dark\n",

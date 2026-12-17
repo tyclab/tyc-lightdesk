@@ -143,7 +143,7 @@ and the last good tables stay. Among the checks:
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
 - an action call is an action, and its templates compile;
-- a step's amounts are amounts and its technologies names.
+- a step names at least one amount, its amounts are amounts and its technologies names.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
 while Home Assistant runs.
@@ -219,7 +219,7 @@ of it. A command that the source's row names under `regardless` acts on every la
 - `toggle`: the lit lamps of the address go off; if none is lit, all of them go on.
 - `recall`: sends its `look` once.
 - `signal`: each lamp blinks `blinks` times (3 unless set) of `period` seconds (1 unless set) against what it shows,
-  then shows what it showed.
+  then shows what it showed. A higher slot that takes one of its lamps meanwhile ends the blinking.
 
 ## Requirements and tests
 

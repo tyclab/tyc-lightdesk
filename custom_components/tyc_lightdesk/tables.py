@@ -142,6 +142,8 @@ def _amount(value: Any) -> int:
 def _amounts(value: Any) -> dict[str, int]:
     if not isinstance(value, dict):
         return {"default": _amount(value)}
+    if not value:
+        raise vol.Invalid("names no amount")
     return {_name(technology): _amount(amount) for technology, amount in value.items()}
 
 

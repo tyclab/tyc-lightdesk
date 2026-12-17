@@ -270,6 +270,35 @@ class SignalTests(CommandCase):
         self.assertEqual(len(made), 7)
         self.assertEqual(made[-1], turn_on(["light.library_reading"], brightness=255, rgb_color=(255, 0, 0)))
 
+    async def test_a_lit_lamp_without_a_level_is_lit_again(self) -> None:
+        self.hass.states.async_set("light.library_reading", "on", {})
+        await self.command(action="signal", address="reading_lamp", source="wall_dimmer", blinks=1, period=0.1)
+        reading = ["light.library_reading"]
+        self.assertEqual(self.calls.take(), [turn_on(reading, brightness=180), turn_on(reading)])
+        self.assertEqual(self.hass.states.get("light.library_reading").state, "on")
+
+    async def test_a_signal_to_lamps_that_show_nothing(self) -> None:
+        self.hass.states.async_set("light.library_reading", "unavailable")
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.command(action="signal", address="reading_lamp", source="wall_dimmer", period=0.1)
+        self.assertEqual(self.calls.take(), [])
+        self.assertIn("dropped: none of its lamps shows on or off", logs.output[-1])
+
+    async def test_a_higher_slot_ends_a_signal(self) -> None:
+        """The alarm takes the lamp after the first flash: no more blinks, and the alarm's look goes out next."""
+        self.lamp("light.library_reading", 150)
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.command(False, action="signal", address="reading_lamp", source="wall_dimmer", period=0.2)
+            await asyncio.sleep(0.05)
+            await self.call("wish", slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+            await self.settle()
+        reading = ["light.library_reading"]
+        self.assertEqual(
+            self.calls.take(),
+            [turn_on(reading, brightness=40), turn_on(reading, brightness=255, rgb_color=(255, 0, 0))],
+        )
+        self.assertTrue(any("stopped: a higher slot took one of its lamps" in line for line in logs.output))
+
 
 class KeptLevelTests(CommandCase):
     async def wish(self, **data) -> str:
@@ -351,6 +380,111 @@ class KeptLevelTests(CommandCase):
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         await self.settle()
         self.assertEqual(self.desk.wishes, {})
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+
+    async def test_a_release_while_its_own_look_is_on_the_way(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        entered, go = self.calls.hold("light", "turn_on")
+        dim = (
+            await self.call(
+                "wish", slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True
+            )
+        )["id"]
+        async with asyncio.timeout(2):
+            await entered.wait()
+        await self.call("release", id=dim)
+        go.set()
+        await self.settle()
+        board = ["light.atelier_board"]
+        self.assertEqual(
+            self.calls.take(), [turn_on(board, brightness=60, color_temp_kelvin=2400), turn_on(board, brightness=200)]
+        )
+
+    async def test_each_kept_level_goes_back_once(self) -> None:
+        """The dim reached the board first and the bench later; it ends while its look is on the way to the bench:
+        the board gets its level at the end, the bench after its send, each once."""
+        self.lamp("light.atelier_board", 200)
+        self.lamp("light.atelier_bench", 150)
+        (self.config_dir / "lightdesk" / "more.yaml").write_text("sets:\n  bench: [light.atelier_bench]\n")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        away = await self.wish(slot="away", look="warm_low", address="bench", source="away_mode")
+        dim = await self.wish(slot="hand", look="alarm_red", address="atelier", source="wall_dimmer", keep_level=True)
+        self.calls.take()
+        entered, go = self.calls.hold("light", "turn_on")
+        await self.call("release", id=away)
+        async with asyncio.timeout(2):
+            await entered.wait()
+        await self.call("release", id=dim)
+        go.set()
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(),
+            [
+                turn_on(["light.atelier_bench"], brightness=255, rgb_color=(255, 0, 0)),
+                turn_on(["light.atelier_board"], brightness=200),
+                turn_on(["light.atelier_bench"], brightness=60),
+            ],
+        )
+
+    async def test_two_ends_while_home_assistant_was_down(self) -> None:
+        """Both wishes on the board end at the start: the level goes back once both are gone, not under the rule's
+        look that was about to end too."""
+        self.lamp("light.atelier_board", 200)
+        for sensor in ("binary_sensor.dimmed", "binary_sensor.red"):
+            self.hass.states.async_set(sensor, "on")
+        await self.wish(
+            slot="hand",
+            look="warm_low",
+            address="board",
+            source="wall_dimmer",
+            keep_level=True,
+            **{"while": "{{ is_state('binary_sensor.dimmed', 'on') }}"},
+        )
+        await self.wish(
+            slot="rule",
+            look="alarm_red",
+            address="board",
+            source="dusk_rule",
+            **{"while": "{{ is_state('binary_sensor.red', 'on') }}"},
+        )
+        await self.kill_and_start()
+        self.lamps("off")
+        self.lamp("light.atelier_board", 60)
+        for sensor in ("binary_sensor.dimmed", "binary_sensor.red"):
+            self.hass.states.async_set(sensor, "off")
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.desk.wishes, {})
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+
+    async def test_two_ends_that_pass_while_home_assistant_starts(self) -> None:
+        """Both ends are still to come when the engine is set up and have passed when Home Assistant has started."""
+        self.lamp("light.atelier_board", 200)
+        until = (dt_util.utcnow() + timedelta(seconds=0.3)).isoformat()
+        await self.wish(
+            slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True, until=until
+        )
+        await self.wish(slot="rule", look="alarm_red", address="board", source="dusk_rule", until=until)
+        await self.kill_and_start()
+        self.lamps("off")
+        self.lamp("light.atelier_board", 60)
+        self.assertTrue(await self.setup_engine())
+        self.assertEqual(len(self.desk.wishes), 2)
+        await asyncio.sleep(0.4)
+        await self.start()
+        await self.settle()
+        self.assertEqual(self.desk.wishes, {})
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+
+    async def test_a_release_before_home_assistant_has_started(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
+        await self.kill_and_start()
+        self.lamps("off")
+        self.lamp("light.atelier_board", 60)
+        self.assertTrue(await self.setup_engine())
+        await self.call("release", id=dim)
+        await self.start()
         self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
 
     async def test_the_kept_level_survives_a_restart(self) -> None:

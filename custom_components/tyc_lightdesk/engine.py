@@ -150,6 +150,18 @@ class Lightdesk:
 
     async def _async_started(self, hass: HomeAssistant) -> None:
         self.started = True
+        # The wishes that ended while Home Assistant was down end together, before any decision: a kept level goes
+        # back after the look that wins once they are all gone.
+        now = dt_util.utcnow()
+        for wish in list(self.wishes.values()):
+            if wish.until is not None and wish.until <= now:
+                why = "its end passed"
+            elif wish.condition is not None and not self._holds(wish.condition):
+                why = "its condition does not hold"
+            else:
+                continue
+            LOGGER.info("Wish %s of %s dropped at the start: %s", wish.id, wish.source, why)
+            self.dropped.append(self._remove(wish.id))
         for wish in list(self.wishes.values()):
             if wish.id in self.wishes:
                 self._watch_end(wish)
@@ -287,6 +299,7 @@ class Lightdesk:
         """
         self.decision = decide(self.tables, self.wishes.values())
         if not self.started:
+            self.dropped.extend(ended or ())
             return
         for wish_id, lamps in self.decision.shows.items():
             wish = self.wishes[wish_id]
@@ -304,9 +317,10 @@ class Lightdesk:
             self.queue.append(LookSend(wish_id, due))
             self.queued.update((wish_id, lamp) for lamp in due)
         for wish in ended or ():
-            for lamp, level in wish.kept.items():
+            for lamp, level in list(wish.kept.items()):
                 if self.shown.get(lamp) != wish.id:
-                    continue  # another look went out over it: the level belongs to that look now
+                    continue  # another look went out over it, or its own is still on the way
+                del wish.kept[lamp]
                 after = self.decision.winners.get(lamp)
                 if after is None or self.tables.looks[self.wishes[after].look].kind != "values":
                     self.queue.append(LevelSend(lamp, level, after))
@@ -355,8 +369,9 @@ class Lightdesk:
         for lamp in lamps:
             self.shown[lamp] = wish.id
         wish.sent_to.update(lamps)
-        # The wish may have ended or lost while its look was on the way: the winner's look goes out again.
-        self._decide()
+        # The wish may have ended or lost while its look was on the way: the winner's look goes out again, and an
+        # end gives back the levels it kept.
+        self._decide(None if wish.id in self.wishes else [wish])
         await self._save()
 
     async def _send_level(self, item: LevelSend) -> None:
@@ -447,10 +462,10 @@ class Lightdesk:
         if why:
             LOGGER.info("%s dropped: %s", what, why)
             return
-        LOGGER.info("%s sent", what)
         if command.action == "signal":
-            await self._signal(command, lamps)
+            LOGGER.info("%s %s", what, await self._signal(command, lamps))
             return
+        LOGGER.info("%s sent", what)
         if command.action == "step":
             calls = self._step(command, lamps)
         elif command.action == "toggle":
@@ -500,29 +515,34 @@ class Lightdesk:
             for level, group in levels.items()
         ]
 
-    async def _signal(self, command: Command, lamps: tuple[str, ...]) -> None:
-        """Blink against what each lamp shows, then give it back what it showed: no wish and no hold."""
+    async def _signal(self, command: Command, lamps: tuple[str, ...]) -> str:
+        """Blink against what each lamp shows, then give it back what it showed: no wish and no hold. A higher slot
+        that takes one of the lamps meanwhile ends the blinking; its look goes out. Answers what became of it."""
         before = {
             lamp: state for lamp in lamps if (state := self.hass.states.get(lamp)) and state.state in ("on", "off")
         }
+        if not before:
+            return "dropped: none of its lamps shows on or off"
         bright: dict[int, list[str]] = {}
-        back: dict[int, list[str]] = {}
+        back: dict[int | None, list[str]] = {}
         for lamp, state in before.items():
             level = state.attributes.get("brightness") if state.state == "on" else 0
             bright.setdefault(40 if level and level >= 100 else 180, []).append(lamp)
-            back.setdefault(level or 0, []).append(lamp)
+            back.setdefault(level, []).append(lamp)
         flash = [("light", "turn_on", {"brightness": level}, {"entity_id": group}) for level, group in bright.items()]
         restore = [
-            ("light", "turn_on", {"brightness": level}, {"entity_id": group})
-            if level
-            else ("light", "turn_off", {}, {"entity_id": group})
+            ("light", "turn_off", {}, {"entity_id": group})
+            if level == 0
+            else ("light", "turn_on", {} if level is None else {"brightness": level}, {"entity_id": group})
             for level, group in back.items()
         ]
         for _ in range(command.blinks):
-            await async_send(self.hass, flash)
-            await asyncio.sleep(command.period / 2)
-            await async_send(self.hass, restore)
-            await asyncio.sleep(command.period / 2)
+            for calls in (flash, restore):
+                if self._below(command, lamps) != lamps:
+                    return "stopped: a higher slot took one of its lamps"
+                await async_send(self.hass, calls)
+                await asyncio.sleep(command.period / 2)
+        return "sent"
 
     # Read by the tests and, later, by the engine's entities
 
