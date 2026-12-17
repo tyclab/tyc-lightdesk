@@ -226,3 +226,14 @@ released:
       default: true
       selector:
         boolean:
+record:
+  name: Record
+  description: >-
+    The engine's own record, oldest first: its sends with their answers, the calls it would have sent to a room in
+    shadow, and what the lamps of such a room reported. With a room: that room's entries, its whole holder and its
+    sent record.
+  fields:
+    room:
+      name: Room
+      selector:
+        text:

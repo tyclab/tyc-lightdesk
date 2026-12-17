@@ -5,8 +5,9 @@ says what it decided, what waits and what it sent. It knows no home: the rooms, 
 the home's own tables, a folder of YAML files.
 
 Status: under construction. This version loads and checks its tables, takes wishes and commands, sends each lamp's
-winner through one queue per bridge or board, reading each send's answer, and holds lamps a hand switched. What the
-engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
+winner through one queue per bridge or board, reading each send's answer, holds lamps a hand switched, hands lamps
+to a stream and back, says per room what it decided and sent, and keeps a room in shadow. What the engine shall do
+is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
 
@@ -38,10 +39,19 @@ The example below is the made-up home of the tests.
 rooms:
   library:
     lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    # Its light states, the first that holds first: where a slot holds one of its lamps, a condition renders true,
+    # or both; a row with neither always holds.
+    states:
+      - {state: alarm, slot: alarm}
+      - {state: away, while: "{{ is_state('input_boolean.away', 'on') }}"}
+      - {state: show, slot: stream}
+      - {state: quiet, slot: hand, while: "{{ is_state('input_boolean.quiet_hours', 'on') }}"}
+      - {state: free}
   atelier:
     lamps: [light.atelier_board, light.atelier_bench]
   stairs:
     lamps: [light.stairs_upper, light.stairs_lower]
+    # shadow: true would decide and record the stairs, and send them nothing
 
 # Further sets of lamps, across rooms if need be.
 sets:
@@ -146,6 +156,10 @@ A look is one of four kinds:
 | `values`  | `state`; when on, `brightness` (1 to 255) and exactly one colour: `color_temp_kelvin`, `hs_color`, `rgb_color`, `rgbw_color`, `rgbww_color` or `xy_color` | the whole lamp, so that nothing of an earlier look stays |
 | `actions` | a list of action calls; templates in their data are worked out when the look is sent | what the calls set |
 
+A room row names its `lamps`. It may name its light `states`, the first that holds first: a row holds where its
+`slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. With
+`shadow: true` the room is decided and recorded and sent nothing; see [Shadow](#shadow).
+
 Every look names its `lamps`, the address it changes; a look of values may leave them out and then sets the lamps
 its wish names. More fields, all optional:
 
@@ -186,6 +200,7 @@ and the last good tables stay. Among the checks:
 - no key stands twice in one mapping of a file;
 - every section is one of the eight, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
+- a room's light state stands once, its slot is a slot and its `while` a template;
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands, its
   `over_stream` looks and its `beside` technologies by their names;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
@@ -390,6 +405,50 @@ data:
 A look that goes out whole waits while a stream holds one of its lamps. While a stream runs, its lamps of a
 technology its row names under `beside` (the integration that provides the lamp) do not hold such a look back: the
 device ignores the look there, so the look goes out to its other lamps. The same holds for a command's recall.
+
+## What the engine says
+
+Each room of the tables has three entities, made at setup and again at each reload:
+
+- `sensor.<room>_light_state`: the first of the room's light states that holds, the one value a rule reads; unknown
+  where none holds or the room names none.
+- `sensor.<room>_light_holder`: the sources that win on the room's lamps, in the order of the lamps. Its attributes
+  give per lamp the winning wish's or reservation's id, slot and source; per wish that waits on a lamp of the room,
+  its source, its look and per lamp why; the looks that are gone; and whether the room is in shadow. Where they would
+  grow past 8 KB, the recorder's limit being 16 KB, they say less: first the number of lamps a wish waits on, then
+  the number of lamps per winning source, then the number of waits and gone looks.
+- `sensor.<room>_light_sent`: the time of the last send to the room's lamps. Its attributes give per target (by the
+  title of its integration entry, and its id where two share a title) the last send to the room's lamps: its time,
+  its calls, its answer, why, and what it was for. Where they would grow past 8 KB, they keep the latest sends.
+
+The engine keeps a record of its own of the last 500 sends, calls not sent in shadow and reports of lamps in shadow;
+a send's entry gives each call's data and the look it was for.
+The action `tyc_lightdesk.record` gives it, and with a `room` that room's entries, its whole holder and its sent
+record:
+
+```yaml
+action: tyc_lightdesk.record
+data:
+  room: library
+response_variable: record
+```
+
+## Shadow
+
+A room in shadow is decided as any other: its winners, its waits, its holds and its light state are worked out, and
+its entities show them. Nothing is sent to its lamps: the engine records each call it would have sent, with its
+time, its target and what it was for, and beside it what the room's lamps report. A call to lamps by name goes to
+the lamps of other rooms without those in shadow. A look that goes out whole (a scene, a preset, action calls) and
+reaches a lamp in shadow goes to none of its lamps, and is recorded for all of them. What the engine would have sent
+counts as shown in the room in shadow, so that a room that leaves shadow by a reload gets no call until a winner
+changes; a look held back whole goes out to all its lamps once none of them is in shadow.
+
+A press of a control row in shadow takes its hold as anywhere, with one exception: where a lamp reports what the
+engine would have sent it for a wish within the last 5 seconds while its room is in shadow, the report confirms no
+press. A recall the engine
+carries out for a press and records in shadow counts as sent.
+
+Shadow is a field of the room's row, so a reload moves a room into shadow or out of it.
 
 ## Requirements and tests
 

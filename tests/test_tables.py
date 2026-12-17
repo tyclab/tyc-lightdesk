@@ -315,6 +315,21 @@ MISTAKES = {
         "sources:\n  doorbell: {slots: [stream], beside: [Hue Bridge]}\n",
         "more.yaml: sources.doorbell.beside.0: 'Hue Bridge' is no name",
     ),
+    "a light state that stands twice": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n    states: [{state: free}, {state: free}]\n",
+        "more.yaml: rooms.cellar.states: free stands twice",
+    ),
+    "a light state of a slot that is no slot": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n    states: [{state: busy, slot: visitor}]\n",
+        "more.yaml: rooms.cellar.states.busy: visitor is no slot",
+    ),
+    "a light state whose condition is no template": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n    states: [{state: busy, while: '{{ is_state( }}'}]\n",
+        "more.yaml: rooms.cellar.states.0.while: invalid template",
+    ),
     "a list as a key": (
         "more.yaml",
         "rooms:\n  ? [a, b]\n  : [light.cellar]\n",

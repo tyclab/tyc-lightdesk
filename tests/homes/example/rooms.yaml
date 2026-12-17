@@ -2,6 +2,14 @@
 rooms:
   library:
     lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    # Its light states, the first that holds first: where a slot holds one of its lamps, a condition renders true,
+    # or both; a row with neither always holds.
+    states:
+      - {state: alarm, slot: alarm}
+      - {state: away, while: "{{ is_state('input_boolean.away', 'on') }}"}
+      - {state: show, slot: stream}
+      - {state: quiet, slot: hand, while: "{{ is_state('input_boolean.quiet_hours', 'on') }}"}
+      - {state: free}
   atelier:
     lamps: [light.atelier_board, light.atelier_bench]
   stairs:
