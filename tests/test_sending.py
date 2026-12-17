@@ -66,6 +66,19 @@ class TargetTests(SendCase):
         await self.settle()
         self.assertEqual(self.desk.sent[self.target("light.atelier_board")].answer, "sent")
 
+    async def test_another_rooms_wish_during_a_signal(self) -> None:
+        """A signal blinks on its own target's queue; the stairs, on another target, do not wait for it."""
+        self.hass.states.async_set("light.library_reading", "on", {"brightness": 150})
+        await self.call("command", action="signal", address="reading_lamp", source="wall_dimmer", blinks=3, period=0.4)
+        await asyncio.sleep(0.05)
+        await self.wish(False, slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await asyncio.sleep(0.1)
+        made = self.calls.take()
+        self.assertEqual([call for call in made if lamp_of(call) in STAIRS], on(STAIRS, WARM_LOW))
+        self.assertLess(len(made), 2 + 6)  # the signal has not ended: six calls of its blinks
+        await asyncio.sleep(1.2)
+        self.assertEqual(len(self.calls.take()) + len(made), 2 + 6)
+
     async def test_a_board_that_gives_no_answer(self) -> None:
         """A call past the time limit counts as no answer; the board's next send goes out."""
         self.calls.hold("select", "select_option")
