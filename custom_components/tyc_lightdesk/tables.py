@@ -1,7 +1,7 @@
 """A home's tables: read from one folder and checked whole.
 
 Every `*.yaml` file directly in the folder is read, in name order. Each holds sections (rooms, sets, slots, sources,
-looks); a section may be split over files, a name may stand in one file only, and `slots` in one file. The tables
+looks, steps); a section may be split over files, a name may stand in one file only, and `slots` in one file. The tables
 are refused whole, with every reason, if any check fails. Whether a scene, a select or an action exists in Home
 Assistant is not checked here: that changes at run time.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,7 @@ import voluptuous as vol
 import yaml
 from homeassistant.helpers import config_validation as cv
 
-SECTIONS = ("rooms", "sets", "slots", "sources", "looks")
+SECTIONS = ("rooms", "sets", "slots", "sources", "looks", "steps")
 KINDS = ("scene", "preset", "values", "actions")
 COLOURS = ("color_temp_kelvin", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "xy_color")
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -50,6 +50,18 @@ class Look:
 
 
 @dataclass(frozen=True)
+class Step:
+    name: str
+    amount: dict[str, int]
+    """Per technology (the integration that provides the lamp), the brightness a step adds or takes; `default` for
+    every other technology."""
+    up: str
+    """Which lamps a step up reaches: `lit`, or `all` the lamps of its address. A step down reaches the lit ones."""
+    floor: int
+    """The lowest brightness a step down leaves; 0 lets it go off."""
+
+
+@dataclass(frozen=True)
 class Tables:
     rooms: dict[str, tuple[str, ...]]
     sets: dict[str, tuple[str, ...]]
@@ -58,6 +70,7 @@ class Tables:
     sources: dict[str, tuple[str, ...]]
     """The slots each source may wish in."""
     looks: dict[str, Look]
+    steps: dict[str, Step] = field(default_factory=dict)
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
         """The lamps of a room or a set; None for anything else."""
@@ -110,6 +123,26 @@ def _whole(values: dict) -> dict:
     return values
 
 
+def _amount(value: Any) -> int:
+    """A brightness of 1 to 255, or a percent of full brightness such as `25%`."""
+    if isinstance(value, str) and value.endswith("%"):
+        try:
+            percent = float(value[:-1])
+        except ValueError:
+            percent = 0
+        if 1 <= percent <= 100:
+            return round(255 * percent / 100)
+    elif isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 255:
+        return value
+    raise vol.Invalid(f"{value!r} is no amount: a brightness of 1 to 255, or a percent of 1% to 100%")
+
+
+def _amounts(value: Any) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {"default": _amount(value)}
+    return {_name(technology): _amount(amount) for technology, amount in value.items()}
+
+
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
 SET = _LAMPS
@@ -145,6 +178,14 @@ LOOK = vol.Schema(
         vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=6553)),
         vol.Optional("split"): cv.boolean,
         vol.Optional("again", default=True): cv.boolean,
+    }
+)
+
+STEP = vol.Schema(
+    {
+        vol.Required("amount"): _amounts,
+        vol.Optional("up", default="lit"): vol.In(["lit", "all"]),
+        vol.Optional("floor", default=1): vol.All(vol.Coerce(int), vol.Range(min=0, max=255)),
     }
 )
 
@@ -242,6 +283,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     sets = {name: tuple(lamps) for name, lamps in entries("sets", SET).items()}
     sources = {name: tuple(source["slots"]) for name, source in entries("sources", SOURCE).items()}
     looks = entries("looks", LOOK)
+    steps = {name: Step(name=name, **step) for name, step in entries("steps", STEP).items()}
     order: tuple[str, ...] = ()
     if slots is None:
         reasons.append("slots: none given")
@@ -282,7 +324,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             if slot not in order:
                 reasons.append(f"{found['sources'][name][0]}: sources.{name}: {slot} is no slot")
 
-    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, looks={})
+    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, looks={}, steps=steps)
     for name, look in looks.items():
         file = found["looks"][name][0]
         kind = next((kind for kind in KINDS if kind in look), None)

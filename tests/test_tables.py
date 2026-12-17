@@ -189,6 +189,21 @@ MISTAKES = {
         "looks:\n  dark:\n    values: {state: off}\n    speed: 3\n",
         "more.yaml: looks.dark.speed: not a valid option",
     ),
+    "a step amount that is no amount": (
+        "more.yaml",
+        "steps:\n  half:\n    amount: 50 percent\n",
+        "more.yaml: steps.half.amount: '50 percent' is no amount: a brightness of 1 to 255, or a percent of 1% to 100%",
+    ),
+    "a step amount for a technology that is no name": (
+        "more.yaml",
+        "steps:\n  half:\n    amount: {Hue: 50%}\n",
+        "more.yaml: steps.half.amount: 'Hue' is no name",
+    ),
+    "a step up that reaches neither lit nor all lamps": (
+        "more.yaml",
+        "steps:\n  half:\n    amount: 50%\n    up: dark\n",
+        "more.yaml: steps.half.up:",
+    ),
     "a file that is no mapping": (
         "more.yaml",
         "- rooms\n",
@@ -245,6 +260,17 @@ class ExampleHomeTests(TablesCase):
         self.assertEqual(looks["alarm_red"].body, {"state": True, "brightness": 255, "rgb_color": (255, 0, 0)})
         self.assertEqual(looks["off"].body, {"state": False})
         self.assertIsNone(looks["off"].lamps)
+
+    async def test_steps(self) -> None:
+        await self.setup_engine()
+        steps = self.hass.data[DATA].tables.steps
+        self.assertEqual(
+            (steps["quarter"].amount, steps["quarter"].up, steps["quarter"].floor), ({"default": 64}, "lit", 1)
+        )
+        self.assertEqual(
+            (steps["knob"].amount, steps["knob"].up, steps["knob"].floor),
+            ({"hue": 20, "wled": 51, "default": 26}, "all", 0),
+        )
 
     async def test_split_and_again(self) -> None:
         await self.setup_engine()

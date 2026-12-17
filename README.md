@@ -4,8 +4,8 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Status: under construction. This version loads and checks its tables, takes wishes and sends each lamp's winner. What
-the engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
+Status: under construction. This version loads and checks its tables, takes wishes and commands, and sends each
+lamp's winner. What the engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
 
@@ -27,7 +27,7 @@ action takes no data.
 
 ## Tables
 
-The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of five
+The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of six
 sections. A section may be split over several files, but a name may stand in only one; `slots` stands in one file.
 
 The example below is the made-up home of the tests.
@@ -88,6 +88,15 @@ looks:
     values: {state: on, brightness: 255, rgb_color: [255, 0, 0]}
   "off":
     values: {state: off}
+
+# Brightness steps: how much a step changes per technology, which lamps a step up reaches, how low a step down goes.
+steps:
+  quarter:
+    amount: 25%
+  knob:
+    amount: {hue: 8%, wled: 51, default: 10%}
+    up: all
+    floor: 0
 ```
 
 An address is a room or a set, never a single lamp's entity: to address one lamp, name a set that holds it. Names
@@ -110,6 +119,11 @@ its wish names. More fields, all optional:
   calls. This version sends a scene or a preset whole even where its table says it may be split.
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
 
+A step row names its `amount`: a brightness of 1 to 255 or a percent of full brightness, either for every lamp or
+per technology, the integration that provides the lamp (`hue`, `wled`, ...), with `default` for the rest. A step down
+reaches the lit lamps of its address; a step up reaches the lit lamps, or all of them with `up: all`. A step down
+leaves at least the `floor`, 1 unless set; 0 lets it go off.
+
 YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
 
 ### Checks
@@ -119,12 +133,13 @@ every reason, each naming the file and the entry: at setup the engine does not s
 and the last good tables stay. Among the checks:
 
 - no key stands twice in one mapping of a file;
-- every section is one of the five, every name is a name, and a name stands in one file only;
+- every section is one of the six, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
 - every slot stands once, and every slot a source names is a slot;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
-- an action call is an action, and its templates compile.
+- an action call is an action, and its templates compile;
+- a step's amounts are amounts and its technologies names.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
 while Home Assistant runs.
@@ -162,9 +177,38 @@ The engine sends a lamp the look of its winner when the winner changes. When the
 gets nothing: it goes off only by a wish for off. Each send waits in one queue and is checked when it leaves it: it
 goes only to the lamps on which its wish still wins.
 
+A wish may keep the level (`keep_level: true`): before its look first goes to a lit lamp, the engine stores the lamp's
+brightness, and when the wish ends it gives the lamp that brightness back, after the look that wins on the lamp then.
+Not where that look is of values, which set their own brightness, and not to a lamp that is off then.
+
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
 the tables drops the wishes they no longer take and sends only where a winner changed.
+
+## Commands
+
+A step, a toggle, a recall or a signal is a command, not a wish: it is sent once, and nothing holds the lamps after it.
+
+```yaml
+action: tyc_lightdesk.command
+data:
+  action: step # step, toggle, recall or signal
+  step: quarter # a row of the steps table
+  direction: down
+  address: library
+  source: wall_dimmer
+```
+
+A command waits in the same queue as the wishes' sends and is checked when it leaves it. It is dropped when it has
+waited longer than its `limit` (10 seconds unless set), when its address, look or step row is no longer in the
+tables, or, with `check: lit`, when no lamp of its address is lit then; `lit` is a step's default. A command is not
+stored: after a restart it is not sent.
+
+- `step`: each lamp's brightness changes by its row's amount for the lamp's technology.
+- `toggle`: the lit lamps of the address go off; if none is lit, all of them go on.
+- `recall`: sends its `look` once.
+- `signal`: each lamp blinks `blinks` times (3 unless set) of `period` seconds (1 unless set) against what it shows,
+  then shows what it showed.
 
 ## Requirements and tests
 
