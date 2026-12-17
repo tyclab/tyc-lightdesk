@@ -40,6 +40,8 @@ rooms:
 sets:
   reading_corner: [light.library_reading, light.library_shelf]
   show_area: [light.library_shelf, light.atelier_board]
+  board: [light.atelier_board] # a set may hold one lamp
+  reading_lamp: [light.library_reading]
 
 # The slots, highest first. On a lamp, a wish of a higher slot wins.
 slots: [alarm, away, stream, hand, rule]
@@ -63,10 +65,10 @@ looks:
     lamps: library
     scene: scene.library_bright
   atelier_tide:
-    lamps: light.atelier_board
+    lamps: board
     preset: {select: select.atelier_board_preset, option: Tide}
   atelier_wave:
-    lamps: light.atelier_board
+    lamps: board
     actions:
       - action: rest_command.atelier_board
         data:
@@ -80,7 +82,8 @@ looks:
     values: {state: off}
 ```
 
-An address is a room, a set, or a lamp of a room. Names are lower-case letters, digits and underscores.
+An address is a room or a set, never a single lamp's entity: to address one lamp, name a set that holds it. Names
+are lower-case letters, digits and underscores, starting with a letter.
 
 A look is one of four kinds:
 

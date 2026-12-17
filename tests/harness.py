@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from homeassistant import bootstrap, config_entries, loader
+from homeassistant import config as conf_util
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 
@@ -44,7 +45,10 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.hass.async_stop(force=True)
 
-    async def setup_engine(self, config: dict | None = None) -> bool:
-        ok = await async_setup_component(self.hass, DOMAIN, {DOMAIN: config or {}})
+    async def setup_engine(self, yaml: str = f"{DOMAIN}:\n") -> bool:
+        """Set the engine up from a configuration.yaml, as Home Assistant reads it: by default the bare key."""
+        (self.config_dir / "configuration.yaml").write_text(yaml, encoding="utf-8")
+        config = await conf_util.async_hass_config_yaml(self.hass)
+        ok = await async_setup_component(self.hass, DOMAIN, config)
         await self.hass.async_block_till_done()
         return ok

@@ -27,8 +27,8 @@ Met by: whoever changes the engine.
 ### Requirement: The engine installs from its repository alone
 
 The engine SHALL install as a custom integration from this repository and SHALL be set up from
-`configuration.yaml`, with no config flow. A home's rooms, slots, sources and looks SHALL stand only in its tables,
-in the one form the README documents.
+`configuration.yaml`, with no config flow. A home's rooms, slots, sources, looks and controls SHALL stand only in its
+tables, in the one form the README documents.
 
 Not confirmed.
 
@@ -100,15 +100,16 @@ Met by: whoever writes a home's tables.
 
 ### Requirement: A wish has five parts and an id
 
-A wish SHALL name its slot, its look, an address of the tables, its end and its source. The engine SHALL answer
+A wish SHALL name its slot, its look, an address of the tables, its end and its source. An address SHALL be a room
+or a set of lamps of the tables, never a single lamp's entity; a set may hold one lamp. The engine SHALL answer
 with an id that stays unique across restarts, and a release SHALL name that id. A wish the engine cannot take
 SHALL be refused with the reason.
 
 Met by: a home's rules.
 
-#### Scenario: A wish for a lamp outside the tables
+#### Scenario: A wish for a single lamp
 
-- **WHEN** a rule hands a wish whose address is a lamp that no room of the tables holds
+- **WHEN** a rule hands a wish whose address is a lamp's entity and no room or set of the tables
 - **THEN** the engine refuses it and says why, and no lamp gets a call
 - Proof: `tests/test_wishes.py`.
 
@@ -251,8 +252,8 @@ Met by: a home's rules.
 ### Requirement: A lamp that does not answer costs only itself
 
 A lamp or board that is unavailable, raises or does not answer SHALL cost no other target its call, and a send that
-a device refuses SHALL not count as sent. A lamp that comes back SHALL get the look that wins on it then, and no
-command a second time.
+a device refuses SHALL not count as sent. A lamp that comes back or reboots SHALL get the look that wins on it then,
+and no command a second time.
 
 Met by: a home's rules; a person at home.
 
