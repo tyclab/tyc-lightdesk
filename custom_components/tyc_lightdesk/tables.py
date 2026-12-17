@@ -9,7 +9,7 @@ Assistant is not checked here: that changes at run time.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -163,6 +163,8 @@ class _Loader(yaml.SafeLoader):
             if key_node.tag == "tag:yaml.org,2002:merge":
                 continue
             key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, Hashable):
+                break  # YAML's constructor refuses it below, with its reason
             if key in seen:
                 raise _Twice(key_node.value, key_node.start_mark.line + 1)
             seen.add(key)

@@ -199,6 +199,11 @@ MISTAKES = {
         "rooms: [unclosed\n",
         "more.yaml: while parsing",
     ),
+    "a list as a key": (
+        "more.yaml",
+        "rooms:\n  ? [a, b]\n  : [light.cellar]\n",
+        'more.yaml", line 2, column 3\nfound unhashable key',
+    ),
 }
 
 
