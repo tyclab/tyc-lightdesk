@@ -103,6 +103,17 @@ MISTAKES = {
         "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: not an action\n",
         "looks.wave.actions.0.action:",
     ),
+    "an action named by a template": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n"
+        "      - action: \"rest_command.{{ states('input_text.b') }}\"\n",
+        "looks.wave.actions.0: an action call names its action under action, not by a template",
+    ),
+    "an action under service_template": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - service_template: rest_command.board\n",
+        "looks.wave.actions.0: an action call names its action under action, not by a template",
+    ),
     "a template that does not compile": (
         "looks.yaml",
         "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: rest_command.board\n"

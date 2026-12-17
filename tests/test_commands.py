@@ -266,7 +266,7 @@ class SignalTests(CommandCase):
         self.assertEqual(self.hass.states.get("light.library_reading").state, "on")
 
     async def test_a_signal_to_lamps_that_show_nothing(self) -> None:
-        self.hass.states.async_set("light.library_reading", "unavailable")
+        self.hass.states.async_set("light.library_reading", "unknown")
         with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
             await self.command(action="signal", address="reading_lamp", source="wall_dimmer", period=0.1)
         self.assertEqual(self.calls.take(), [])

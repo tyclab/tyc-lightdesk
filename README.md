@@ -152,7 +152,7 @@ and the last good tables stay. Among the checks:
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
-- an action call is an action, and its templates compile;
+- an action call names its action under `action`, not by a template, and its templates compile;
 - a step names at least one amount, its amounts are amounts and its technologies names;
 - an uptime row's address is a room or a set, and its sensor a `sensor` entity.
 
@@ -193,8 +193,9 @@ gets nothing: it goes off only by a wish for off. Each send waits in its target'
 it: it goes only to the lamps on which its wish still wins.
 
 A wish may keep the level (`keep_level: true`): before its look first goes to a lit lamp, the engine stores the lamp's
-brightness, and when the wish ends it gives the lamp that brightness back, after the look that wins on the lamp then.
-Not where that look is of values, which set their own brightness, and not to a lamp that is off then.
+brightness, and when the wish ends it gives the lamp that brightness back, after the look that wins on the lamp then,
+once that look is shown. Not where that look is of values, which set their own brightness, and not to a lamp that is
+off then: after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's level.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
@@ -241,19 +242,26 @@ a time, so that a target that does not answer costs no other target its call. A 
 wait on its target, so that a press is not kept behind a run of sends to many lamps.
 
 - Values go out lamp by lamp, each lamp in its target's queue. A scene, a preset or a look of action calls goes out
-  whole, in the queue of its scene's or select's target, or of its lamps' targets together.
+  whole, in the queue of its scene's or select's target, or of its lamps' targets together: such a send waits until
+  each of those targets is free, so that no send to one of them overtakes it.
 - A scene that its look marks `dynamic` is recalled with Hue's action `hue.activate_scene` and its dynamic mode, and
   without a speed; any other scene with `scene.turn_on`. A preset is selected by its option.
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
   more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
   counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next
-  decision. The engine keeps each target's last send, its time and its answer.
+  decision. The engine keeps each target's last send, its time and its answer. A look's action calls stop at the
+  first that is refused, and a template in their data that cannot be worked out at the send refuses it; a command's
+  calls are each made, so that a lamp that refuses keeps no other from it.
 - A scene or a select that Home Assistant no longer has, a preset's option the select no longer offers, or an action
   it no longer has: the look is gone. Nothing is sent for it, the engine names it, and the lamps keep what they show.
-- A lamp that Home Assistant cannot reach is not sent to. When it comes back from unavailable, or when its uptime
-  falls, it gets the look that wins on it then: alone where the look goes out lamp by lamp, and a look that goes out
-  whole again whole. Not a look that may not be sent again, and never a command. A lamp whose integration only
-  starts, its state restored from before, does not count as come back.
+  When the scene or the select comes back, or the select offers the option again, the look goes out.
+- A lamp that Home Assistant cannot reach is not sent to, and no look is sent again for it meanwhile. When it comes
+  back from unavailable, also by way of unknown, or when its uptime falls, it gets the look that wins on it then:
+  alone where the look goes out lamp by lamp, and a look that goes out whole again whole. Not a look that may not be
+  sent again (sent whole, it went out once for all its lamps), and never a command. A lamp whose integration only
+  starts, its state restored from before, does not count as come back; a look that won on it meanwhile goes out. An
+  uptime sensor that reads no number keeps its last reading, also over a reload.
+- A command is dropped where its look is gone, or where Home Assistant cannot reach its lamps or its scene or select.
 
 ## Requirements and tests
 

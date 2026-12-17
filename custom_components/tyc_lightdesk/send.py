@@ -93,29 +93,40 @@ def gone(hass: HomeAssistant, look: Look) -> str | None:
     return None
 
 
-async def async_send(hass: HomeAssistant, calls: list[Call]) -> Answer:
-    """Make the calls in order and read each one's answer; stop at the first that is not sent.
+async def async_send(hass: HomeAssistant, calls: list[Call], each: bool = False) -> Answer:
+    """Make the calls in order and read each one's answer: stop at the first that is not sent, or with `each` make
+    every call and answer with the first that was not.
 
     A call that raises is refused. A call whose action gives a response is asked for it, and a `status` of 400 or more
     there is refused too: an action such as `rest_command` only logs such an answer.
     """
-    for domain, action, data, target in calls:
-        asks = (
-            hass.services.has_service(domain, action)
-            and hass.services.supports_response(domain, action) != SupportsResponse.NONE
-        )
-        try:
-            async with asyncio.timeout(LIMIT):
-                response = await hass.services.async_call(
-                    domain, action, data, blocking=True, target=target, return_response=asks
-                )
-        except TimeoutError:
-            return Answer(NO_ANSWER, f"{domain}.{action} gave no answer within {LIMIT:g} s")
-        except Exception as err:
-            return Answer(REFUSED, f"{domain}.{action}: {str(err) or type(err).__name__}")
-        status = response.get("status") if isinstance(response, dict) else None
-        if isinstance(status, int) and status >= 400:
-            return Answer(REFUSED, f"{domain}.{action}: status {status}")
+    failed = None
+    for call in calls:
+        answer = await _async_call(hass, *call)
+        if answer.answer != SENT:
+            if not each:
+                return answer
+            failed = failed or answer
+    return failed or Answer(SENT)
+
+
+async def _async_call(hass: HomeAssistant, domain: str, action: str, data: dict, target: dict | None) -> Answer:
+    asks = (
+        hass.services.has_service(domain, action)
+        and hass.services.supports_response(domain, action) != SupportsResponse.NONE
+    )
+    try:
+        async with asyncio.timeout(LIMIT):
+            response = await hass.services.async_call(
+                domain, action, data, blocking=True, target=target, return_response=asks
+            )
+    except TimeoutError:
+        return Answer(NO_ANSWER, f"{domain}.{action} gave no answer within {LIMIT:g} s")
+    except Exception as err:
+        return Answer(REFUSED, f"{domain}.{action}: {str(err) or type(err).__name__}")
+    status = response.get("status") if isinstance(response, dict) else None
+    if isinstance(status, int) and status >= 400:
+        return Answer(REFUSED, f"{domain}.{action}: status {status}")
     return Answer(SENT)
 
 

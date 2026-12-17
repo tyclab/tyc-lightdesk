@@ -149,6 +149,13 @@ def _amounts(value: Any) -> dict[str, int]:
     return {_name(technology): _amount(amount) for technology, amount in value.items()}
 
 
+def _named_action(config: dict) -> dict:
+    """An action call names its action, so that each send can tell whether Home Assistant has it."""
+    if not isinstance(config.get("action"), str):
+        raise vol.Invalid("an action call names its action under action, not by a template")
+    return config
+
+
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
 SET = _LAMPS
@@ -185,7 +192,7 @@ LOOK = vol.Schema(
         ),
         vol.Exclusive("values", "kind", msg="a look is one of scene, preset, values and actions"): VALUES,
         vol.Exclusive("actions", "kind", msg="a look is one of scene, preset, values and actions"): vol.All(
-            cv.ensure_list, vol.Length(min=1), [cv.SERVICE_SCHEMA]
+            cv.ensure_list, vol.Length(min=1), [vol.All(cv.SERVICE_SCHEMA, _named_action)]
         ),
         vol.Optional("dynamic"): cv.boolean,
         vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=6553)),

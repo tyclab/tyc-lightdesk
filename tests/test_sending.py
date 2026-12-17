@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 
-from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE
+from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.tyc_lightdesk import DATA
 from custom_components.tyc_lightdesk import send as send_module
-from harness import EngineCase, put_home
+from harness import DOMAIN, EngineCase, put_home
 
 STAIRS = ["light.stairs_upper", "light.stairs_lower"]
 LIBRARY = ["light.library_ceiling", "light.library_reading", "light.library_shelf"]
@@ -52,6 +53,12 @@ class SendCase(EngineCase):
         if settle:
             await self.settle()
         return answer["id"]
+
+    async def more(self, text: str) -> None:
+        """More tables, reloaded."""
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(text, encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
 
 
 class TargetTests(SendCase):
@@ -132,6 +139,24 @@ class TargetTests(SendCase):
             ),
         )
 
+    async def test_a_send_to_two_targets_waits_for_both(self) -> None:
+        """An action look over the library's shelf and the board goes out on the bridge and the board together: it
+        waits while the bridge sends to the reading lamp."""
+        await self.more(
+            "looks:\n  show_wave:\n    lamps: show_area\n    actions:\n      - action: rest_command.atelier_board\n"
+            "        data: {body: on}\n"
+        )
+        entered, go = self.calls.hold("light", "turn_on", "light.library_reading")
+        await self.wish(False, slot="rule", look="warm_low", address="reading_lamp", source="dusk_rule")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        await self.wish(False, slot="rule", look="show_wave", address="show_area", source="stairs_motion")
+        await asyncio.sleep(0.05)
+        self.assertEqual([call[0] for call in self.calls.made], ["light"])
+        go.set()
+        await self.settle()
+        self.assertEqual([call[0] for call in self.calls.take()], ["light", "rest_command"])
+
 
 class AnswerTests(SendCase):
     async def test_a_refused_send(self) -> None:
@@ -147,6 +172,15 @@ class AnswerTests(SendCase):
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         self.assertEqual(self.calls.take(), [TIDE, TIDE, *on(STAIRS, WARM_LOW)])
         self.assertEqual(self.desk.shown["light.atelier_board"], self.desk.winner("light.atelier_board").id)
+
+    async def test_action_calls_stop_at_the_first_refusal(self) -> None:
+        await self.more(
+            "looks:\n  twice:\n    lamps: board\n    actions:\n      - action: rest_command.atelier_board\n"
+            "        data: {body: one}\n      - action: rest_command.atelier_board\n        data: {body: two}\n"
+        )
+        self.calls.refuse("rest_command", "atelier_board")
+        await self.wish(slot="rule", look="twice", address="board", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [("rest_command", "atelier_board", {"body": "one"})])
 
     async def test_an_answer_of_400_is_a_refusal(self) -> None:
         self.calls.responses[("rest_command", "atelier_board")] = {"status": 400, "content": "no"}
@@ -164,6 +198,69 @@ class AnswerTests(SendCase):
         await self.settle()
         bodies = [data["body"] for _, _, data in self.calls.take()]
         self.assertEqual([body[:23] for body in bodies], ['{"on": true, "bri": 40,', '{"on": true, "bri": 90,'])
+
+    async def test_an_action_call_that_cannot_be_worked_out_now(self) -> None:
+        await self.more(
+            "looks:\n  stairs_level:\n    lamps: stairs\n    actions:\n      - action: rest_command.atelier_board\n"
+            "        data: {body: \"{{ states('sensor.stairs_level') | float }}\"}\n"
+        )
+        self.hass.states.async_set("sensor.stairs_level", STATE_UNAVAILABLE)
+        await self.wish(slot="rule", look="stairs_level", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), [])
+        record = self.desk.sent[" ".join(sorted({self.target(lamp) for lamp in STAIRS}))]
+        self.assertEqual((record.answer, record.calls), ("refused", ()))
+        self.assertIn("look stairs_level: ValueError: Template error: float got invalid input", record.why)
+        self.assertNotIn("light.stairs_upper", self.desk.shown)
+
+    async def test_values_recalled_past_a_lamp_that_refuses(self) -> None:
+        self.calls.refuse("light", "turn_on")
+        await self.call("command", action="recall", look="warm_low", address="stairs", source="wall_dimmer")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+        self.assertEqual(self.hass.states.get("light.stairs_lower").attributes["brightness"], 60)
+        self.assertEqual(self.desk.sent[self.target("light.stairs_upper")].answer, "refused")
+
+    async def test_a_step_past_a_lamp_that_refuses(self) -> None:
+        self.hass.states.async_set("light.stairs_upper", "on", {"brightness": 200})
+        self.hass.states.async_set("light.stairs_lower", "on", {"brightness": 100})
+        self.calls.refuse("light", "turn_on")
+        await self.call(
+            "command", action="step", step="quarter", direction="down", address="stairs", source="wall_dimmer"
+        )
+        await self.settle()
+        self.assertEqual(len(self.calls.take()), 2)
+        self.assertLess(self.hass.states.get("light.stairs_lower").attributes["brightness"], 100)
+
+    async def test_a_recall_of_a_look_that_is_gone_or_cannot_be_reached(self) -> None:
+        self.hass.states.async_remove("scene.library_dusk")
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.call("command", action="recall", look="library_dusk", address="library", source="dusk_rule")
+            await self.settle()
+        self.assertIn("dropped: look library_dusk is gone: scene.library_dusk is gone", logs.output[-1])
+        self.hass.states.async_set("select.atelier_board_preset", STATE_UNAVAILABLE)
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.call("command", action="recall", look="atelier_tide", address="board", source="dusk_rule")
+            await self.settle()
+        self.assertIn("dropped: Home Assistant cannot reach select.atelier_board_preset", logs.output[-1])
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE)
+        await self.call("command", action="recall", look="off", address="stairs", source="wall_dimmer")
+        await self.call("command", action="toggle", address="stairs", source="wall_dimmer")
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(),
+            [*off(["light.stairs_upper"]), ("light", "turn_on", {"entity_id": ["light.stairs_upper"]})],
+        )
+
+    async def test_a_signal_that_is_refused(self) -> None:
+        self.hass.states.async_set("light.library_reading", "on", {"brightness": 150})
+        self.calls.refuse("light", "turn_on")
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.call(
+                "command", action="signal", address="reading_lamp", source="wall_dimmer", blinks=2, period=0.1
+            )
+            await self.settle()
+        self.assertEqual(len(self.calls.take()), 1)
+        self.assertIn("stopped: refused", logs.output[-1])
 
 
 class LookTests(SendCase):
@@ -195,11 +292,27 @@ class LookTests(SendCase):
         )
         self.assertNotIn("light.library_ceiling", self.desk.shown)
 
+    async def test_a_scene_that_comes_back(self) -> None:
+        state = self.hass.states.get("scene.library_dusk")
+        self.hass.states.async_remove("scene.library_dusk")
+        dusk = await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+        self.hass.states.async_set("scene.library_dusk", state.state, state.attributes)
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(), [("hue", "activate_scene", {"entity_id": "scene.library_dusk", "dynamic": True})]
+        )
+        self.assertNotIn(dusk, self.desk.gone)
+
     async def test_a_preset_whose_option_is_gone(self) -> None:
         self.hass.states.async_set("select.atelier_board_preset", "Wave", {"options": ["Wave"]})
         tide = await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         self.assertEqual(self.calls.take(), [])
         self.assertEqual(self.desk.gone, {tide: "option Tide of select.atelier_board_preset is gone"})
+        self.hass.states.async_set("select.atelier_board_preset", "Wave", {"options": ["Wave", "Tide"]})
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertEqual(self.desk.gone, {})
 
 
 class ReturnTests(SendCase):
@@ -256,6 +369,190 @@ class ReturnTests(SendCase):
         self.hass.states.async_set(uptime, STATE_UNAVAILABLE)
         await self.settle()
         self.hass.states.async_set(uptime, "3")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_whole_look_with_a_lamp_away_goes_once(self) -> None:
+        self.hass.states.async_set("light.library_shelf", STATE_UNAVAILABLE)
+        await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
+        self.assertEqual(len(self.calls.take()), 1)
+        stairs = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await self.call("release", id=stairs)
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+        self.hass.states.async_set("light.library_shelf", "off")
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(), [("scene", "turn_on", {"entity_id": "scene.library_bright", "transition": 2.0})]
+        )
+
+    async def test_a_whole_look_that_may_not_go_again_with_a_lamp_away(self) -> None:
+        await self.more(
+            "looks:\n  stairs_once:\n    lamps: stairs\n    again: false\n    actions:\n"
+            "      - action: rest_command.atelier_board\n        data: {body: on}\n"
+        )
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE)
+        await self.wish(slot="rule", look="stairs_once", address="stairs", source="stairs_motion")
+        self.assertEqual(len(self.calls.take()), 1)
+        await self.wish(slot="rule", look="warm_low", address="reading_lamp", source="dusk_rule")
+        self.hass.states.async_set("light.stairs_lower", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(["light.library_reading"], WARM_LOW))
+
+    async def test_a_lamp_back_while_its_scene_is_on_the_way(self) -> None:
+        self.hass.states.async_set("light.library_shelf", STATE_UNAVAILABLE)
+        entered, go = self.calls.hold("hue", "activate_scene")
+        await self.wish(False, slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        self.hass.states.async_set("light.library_shelf", "off")
+        await asyncio.sleep(0.01)
+        go.set()
+        await self.settle()
+        self.assertEqual(len(self.calls.take()), 2)
+        self.assertEqual(self.desk.shown["light.library_shelf"], self.desk.winner("light.library_shelf").id)
+
+    async def test_a_wish_while_a_lamps_integration_starts(self) -> None:
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE, {ATTR_RESTORED: True})
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), on(["light.stairs_upper"], WARM_LOW))
+        self.hass.states.async_set("light.stairs_lower", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(["light.stairs_lower"], WARM_LOW))
+
+    async def test_a_preset_whose_select_comes_back_after_its_lamp(self) -> None:
+        self.hass.states.async_set("light.atelier_board", STATE_UNAVAILABLE)
+        select = self.hass.states.get("select.atelier_board_preset")
+        self.hass.states.async_set("select.atelier_board_preset", STATE_UNAVAILABLE)
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.hass.states.async_set("light.atelier_board", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        self.hass.states.async_set("select.atelier_board_preset", select.state, select.attributes)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_lamp_back_through_unknown(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        for state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self.hass.states.async_set("light.stairs_lower", state)
+            await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        self.hass.states.async_set("light.stairs_lower", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(["light.stairs_lower"], WARM_LOW))
+
+    async def test_a_lamp_away_at_the_start_comes_back(self) -> None:
+        """The stairs' lower lamp lost its power while Home Assistant was down: it gets its look when it is back."""
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await self.kill_and_start()
+        await self.add_targets()
+        self.lamps("on", **WARM_LOW)
+        self.looks()
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE)
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.calls.take(), [])
+        self.hass.states.async_set("light.stairs_lower", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(["light.stairs_lower"], WARM_LOW))
+
+    async def test_a_lamp_away_across_a_reload(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        for state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self.hass.states.async_set("light.stairs_lower", state)
+            await self.settle()
+        await self.desk.async_reload()
+        self.hass.states.async_set("light.stairs_lower", "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), on(["light.stairs_lower"], WARM_LOW))
+
+    async def test_a_lamp_back_in_a_dark_room_says_nothing(self) -> None:
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE)
+        await self.settle()
+        with self.assertNoLogs("custom_components.tyc_lightdesk", "INFO"):
+            self.hass.states.async_set("light.stairs_lower", "off")
+            await self.settle()
+
+    async def test_a_reboot_behind_a_reload(self) -> None:
+        uptime = "sensor.atelier_board_uptime"
+        self.hass.states.async_set(uptime, "100")
+        await self.desk.async_reload()
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.calls.take()
+        self.hass.states.async_set(uptime, STATE_UNAVAILABLE)
+        await self.desk.async_reload()
+        self.hass.states.async_set(uptime, "3")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_an_uptime_that_reads_no_finite_number(self) -> None:
+        uptime = "sensor.atelier_board_uptime"
+        self.hass.states.async_set(uptime, "100")
+        await self.desk.async_reload()
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.calls.take()
+        for reading in ("nan", "3"):
+            self.hass.states.async_set(uptime, reading)
+            await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_reload_before_the_start_watches_nothing(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        await self.kill_and_start()
+        await self.add_targets()
+        self.lamps("on", **WARM_LOW)
+        self.looks()
+        self.assertTrue(await self.setup_engine())
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        self.hass.states.async_set("light.stairs_lower", STATE_UNAVAILABLE)
+        self.hass.states.async_set("light.stairs_lower", "on", WARM_LOW)
+        await self.start()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_kept_level_after_a_look_on_another_target(self) -> None:
+        """The scene of a rule (made in Home Assistant, no bridge's) goes out on its own queue and slowly: the dim's
+        kept levels wait for it."""
+        er.async_get(self.hass).async_remove("scene.library_bright")
+        self.lamps("on", brightness=180)
+        await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
+        dim = await self.wish(slot="hand", look="warm_low", address="library", source="wall_dimmer", keep_level=True)
+        self.calls.take()
+        self.calls.slow["scene.library_bright"] = 0.05
+        await self.call("release", id=dim)
+        await self.settle()
+        made = self.calls.take()
+        self.assertEqual(made[0][:2], ("scene", "turn_on"))
+        self.assertEqual(made[1:], [("light", "turn_on", {"entity_id": [lamp], "brightness": 180}) for lamp in LIBRARY])
+
+    async def test_a_kept_level_for_a_lamp_that_left_the_tables(self) -> None:
+        self.hass.states.async_set("light.atelier_board", "on", {"brightness": 200})
+        dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
+        self.calls.take()
+        entered, go = self.calls.hold("select", "select_option")
+        await self.call("command", action="recall", look="atelier_tide", address="board", source="wall_dimmer")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        await self.call("release", id=dim)
+        folder = self.config_dir / "lightdesk"
+        (folder / "rooms.yaml").write_text(
+            "rooms:\n  library:\n    lamps: [light.library_ceiling, light.library_reading, light.library_shelf]\n"
+            "  atelier:\n    lamps: [light.atelier_bench]\n"
+            "  stairs:\n    lamps: [light.stairs_upper, light.stairs_lower]\n"
+            "sets:\n  reading_lamp: [light.library_reading]\n",
+            encoding="utf-8",
+        )
+        (folder / "looks.yaml").write_text(
+            "looks:\n  warm_low:\n    values: {state: on, brightness: 60, color_temp_kelvin: 2400}\n"
+            '  "off":\n    values: {state: off}\n',
+            encoding="utf-8",
+        )
+        (folder / "uptimes.yaml").unlink()
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        go.set()
         await self.settle()
         self.assertEqual(self.calls.take(), [TIDE])
 
