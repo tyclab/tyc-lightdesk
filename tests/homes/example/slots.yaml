@@ -1,0 +1,11 @@
+# The slots, highest first: on a lamp, a wish of a higher slot wins.
+slots: [alarm, away, stream, hand, rule]
+
+# Who may wish, and in which slots.
+sources:
+  smoke_alarm: {slots: [alarm]}
+  away_mode: {slots: [away]}
+  show_player: {slots: [stream]}
+  wall_dimmer: {slots: [hand]}
+  stairs_motion: {slots: [rule]}
+  dusk_rule: {slots: [rule]}

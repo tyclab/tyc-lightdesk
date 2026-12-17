@@ -1,0 +1,5 @@
+reload:
+  name: Reload the tables
+  description: >-
+    Reads the tables' folder again and checks it whole. Tables that fail a check are refused with every reason, and
+    the last good tables stay.

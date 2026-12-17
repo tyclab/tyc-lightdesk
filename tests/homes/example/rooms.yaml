@@ -1,0 +1,15 @@
+# The example home: a made-up home that the tests load. Rooms and their lamps; a lamp stands in one room.
+rooms:
+  library:
+    lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+  atelier:
+    lamps: [light.atelier_board, light.atelier_bench]
+  stairs:
+    lamps: [light.stairs_upper, light.stairs_lower]
+
+# Further sets of lamps, across rooms if need be.
+sets:
+  reading_corner: [light.library_reading, light.library_shelf]
+  show_area: [light.library_shelf, light.atelier_board]
+  board: [light.atelier_board] # a set may hold one lamp
+  reading_lamp: [light.library_reading]
