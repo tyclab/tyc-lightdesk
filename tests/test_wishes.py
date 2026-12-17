@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from unittest.mock import patch
 
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.event import _TRACK_STATE_CHANGE_DATA
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
@@ -197,6 +199,29 @@ class WinnerTests(WishCase):
         go.set()
         await self.settle()
         self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED), on(STAIRS, WARM_LOW)])
+
+    async def test_a_while_that_reads_a_number(self) -> None:
+        """A while is read as Home Assistant's own trackers read it: a count of 2 holds, a count of 0 does not."""
+        self.hass.states.async_set("sensor.stairs_people", "2")
+        people = "{{ states('sensor.stairs_people') | int }}"
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion", **{"while": people})
+        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.hass.states.async_set("sensor.stairs_people", "0")
+        await self.settle()
+        self.assertEqual(self.desk.wishes, {})
+
+    async def test_a_while_that_ends_at_its_first_reading_leaves_no_tracker(self) -> None:
+        """The tracker's first reading may differ from the engine's (a template that reads the time): the wish ends
+        and its tracker goes with it."""
+        self.hass.states.async_set("binary_sensor.stairs_occupied", "off")
+        occupied = "{{ is_state('binary_sensor.stairs_occupied', 'on') }}"
+        with patch.object(type(self.desk), "_holds", return_value=True):
+            await self.wish(
+                slot="rule", look="warm_low", address="stairs", source="stairs_motion", **{"while": occupied}
+            )
+        self.assertEqual(self.desk.wishes, {})
+        tracking = self.hass.data.get(_TRACK_STATE_CHANGE_DATA)
+        self.assertEqual(tracking.callbacks.get("binary_sensor.stairs_occupied", []) if tracking else [], [])
 
     async def test_an_end_by_time(self) -> None:
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")

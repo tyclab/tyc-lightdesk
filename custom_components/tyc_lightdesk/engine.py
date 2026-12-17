@@ -192,7 +192,7 @@ class Lightdesk:
 
     def _holds(self, condition: str) -> bool:
         try:
-            return result_as_boolean(Template(condition, self.hass).async_render(parse_result=False))
+            return result_as_boolean(Template(condition, self.hass).async_render())
         except TemplateError as err:
             LOGGER.warning("Condition %s cannot be read: %s", condition, err)
             return False
@@ -221,8 +221,9 @@ class Lightdesk:
             info = async_track_template_result(
                 self.hass, [TrackTemplate(Template(wish.condition, self.hass), None)], condition_changed
             )
-            info.async_refresh()
+            # Its first reading may end the wish at once; the tracker is then removed with its end.
             cancels.append(info.async_remove)
+            info.async_refresh()
 
     @callback
     def _end(self, wish_id: str, why: str) -> None:
