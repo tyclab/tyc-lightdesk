@@ -72,6 +72,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             ) from err
 
     async def wish(call: ServiceCall) -> ServiceResponse:
+        condition = call.data.get("while")
+        if condition is not None and condition.is_static:
+            # A script or an automation renders its action's data before the engine sees it.
+            raise ServiceValidationError(
+                f"Wish refused: its while {condition.template!r} reads no state: a script renders a template before "
+                "handing it over, so hand it inside {% raw %}…{% endraw %}"
+            )
         until = call.data.get("until")
         if until is not None and until.tzinfo is None:
             until = until.replace(tzinfo=dt_util.get_default_time_zone())
@@ -83,7 +90,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 source=call.data["source"],
                 kind=call.data["kind"],
                 until=dt_util.as_utc(until) if until is not None else None,
-                condition=call.data["while"].template if "while" in call.data else None,
+                condition=condition.template if condition is not None else None,
             )
         except Refused as err:
             raise ServiceValidationError(f"Wish refused: {err}") from err

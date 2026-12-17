@@ -6,6 +6,7 @@ import asyncio
 from datetime import timedelta
 
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
@@ -186,6 +187,17 @@ class WinnerTests(WishCase):
         corner = ["light.library_reading", "light.library_shelf"]
         self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW), ("light", "turn_off", {"entity_id": corner})])
 
+    async def test_a_release_while_its_look_is_sent(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        entered, go = self.calls.hold("light", "turn_on")
+        hand = (await self.call("wish", slot="hand", look="alarm_red", address="stairs", source="wall_dimmer"))["id"]
+        await entered.wait()
+        await self.call("release", id=hand)
+        go.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [on(STAIRS, ALARM_RED), on(STAIRS, WARM_LOW)])
+
     async def test_an_end_by_time(self) -> None:
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         until = (dt_util.utcnow() + timedelta(seconds=0.3)).isoformat()
@@ -194,6 +206,55 @@ class WinnerTests(WishCase):
         await asyncio.sleep(0.4)
         await self.settle()
         self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+
+
+class ScriptTests(WishCase):
+    """A rule hands its wish through a script, which renders the templates of its action's data first."""
+
+    async def script(self, condition: str) -> None:
+        self.assertTrue(
+            await async_setup_component(
+                self.hass,
+                "script",
+                {
+                    "script": {
+                        "light_stairs": {
+                            "sequence": [
+                                {
+                                    "action": f"{DOMAIN}.wish",
+                                    "data": {
+                                        "slot": "rule",
+                                        "look": "warm_low",
+                                        "address": "stairs",
+                                        "source": "stairs_motion",
+                                        "while": condition,
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                },
+            )
+        )
+        await self.hass.services.async_call("script", "light_stairs", blocking=True)
+        await self.settle()
+
+    async def test_a_wish_handed_through_a_script(self) -> None:
+        self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
+        await self.script("{% raw %}{{ is_state('binary_sensor.stairs_occupied', 'on') }}{% endraw %}")
+        self.assertEqual(self.calls.take(), [on(STAIRS, WARM_LOW)])
+        self.assertEqual(len(self.desk.wishes), 1)
+        self.hass.states.async_set("binary_sensor.stairs_occupied", "off")
+        await self.settle()
+        self.assertEqual(self.desk.wishes, {})
+
+    async def test_a_while_the_script_rendered_is_refused(self) -> None:
+        self.hass.states.async_set("binary_sensor.stairs_occupied", "on")
+        with self.assertRaises(ServiceValidationError) as refused, self.assertLogs("homeassistant.components.script"):
+            await self.script("{{ is_state('binary_sensor.stairs_occupied', 'on') }}")
+        self.assertIn("its while 'True' reads no state", str(refused.exception))
+        self.assertEqual(self.desk.wishes, {})
+        self.assertEqual(self.calls.take(), [])
 
 
 class ReversedHomeTests(WishCase):

@@ -291,6 +291,8 @@ class Lightdesk:
         for lamp in lamps:
             self.shown[lamp] = wish.id
         wish.sent_to.update(lamps)
+        # The wish may have ended or lost while its look was on the way: the winner's look goes out again.
+        self._decide()
         await self._save()
 
     # Read by the tests and, later, by the engine's entities

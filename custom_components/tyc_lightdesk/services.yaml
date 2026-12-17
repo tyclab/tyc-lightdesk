@@ -44,7 +44,10 @@ wish:
         datetime:
     while:
       name: While
-      description: A template; the wish ends when it no longer renders true.
+      description: >-
+        A template; the wish ends when it no longer renders true. A script or an automation renders its action's data
+        first: hand the template inside raw and endraw, or it is refused.
+      example: "{% raw %}{{ is_state('binary_sensor.stairs_occupied', 'on') }}{% endraw %}"
       selector:
         template:
 release:

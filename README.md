@@ -140,9 +140,13 @@ data:
   look: warm_low
   address: stairs
   source: stairs_motion
-  while: "{{ is_state('binary_sensor.stairs_occupied', 'on') }}" # or until: a time; or neither
+  while: "{% raw %}{{ is_state('binary_sensor.stairs_occupied', 'on') }}{% endraw %}" # or until: a time; or neither
 response_variable: wish # wish.id
 ```
+
+A script or an automation renders the templates in its action's data before the engine sees them: hand `while` inside
+`{% raw %}` and `{% endraw %}`, so that the engine gets the template and not its value. A `while` without a
+template in it is refused.
 
 The engine refuses a wish its tables cannot take and says why: a slot, a source or a look it does not know, a slot
 the source may not use, an address that is no room or set (a single lamp's entity among them), an address the look
