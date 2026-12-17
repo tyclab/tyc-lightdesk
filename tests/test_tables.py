@@ -1,0 +1,385 @@
+"""The tables: loaded from one folder, checked whole, reloaded by the engine's own action, the last good ones kept."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from pathlib import Path
+
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.template import Template
+
+from custom_components.tyc_lightdesk import DATA
+from custom_components.tyc_lightdesk.tables import check, read_folder
+from harness import DOMAIN, EngineCase
+
+EXAMPLE = Path(__file__).parent / "homes" / "example"
+
+# Each mistake: the file it is written to (replacing the example's file of that name, or a new one), its text, and
+# a part of the reason the engine must give.
+MISTAKES = {
+    "a look names no address": (
+        "looks.yaml",
+        "looks:\n  dusk:\n    lamps: nowhere\n    scene: scene.library_dusk\n",
+        "looks.yaml: looks.dusk.lamps: no room, set or lamp of a room is named 'nowhere'",
+    ),
+    "a lamp that no room holds is no address": (
+        "looks.yaml",
+        "looks:\n  dusk:\n    lamps: light.cellar\n    scene: scene.library_dusk\n",
+        "looks.dusk.lamps: no room, set or lamp of a room is named 'light.cellar'",
+    ),
+    "values on without a colour": (
+        "looks.yaml",
+        "looks:\n  dim:\n    values: {state: on, brightness: 20}\n",
+        "looks.yaml: looks.dim.values: values that are on need exactly one colour",
+    ),
+    "values on with two colours": (
+        "looks.yaml",
+        "looks:\n  dim:\n    values: {state: on, brightness: 20, rgb_color: [1, 2, 3], color_temp_kelvin: 2700}\n",
+        "looks.dim.values: values that are on need exactly one colour",
+    ),
+    "values on without a brightness": (
+        "looks.yaml",
+        "looks:\n  dim:\n    values: {state: on, rgb_color: [1, 2, 3]}\n",
+        "looks.dim.values: values that are on need a brightness",
+    ),
+    "values off with a brightness": (
+        "looks.yaml",
+        "looks:\n  dark:\n    values: {state: off, brightness: 20}\n",
+        "looks.dark.values: values that are off take no brightness and no colour",
+    ),
+    "a brightness out of range": (
+        "looks.yaml",
+        "looks:\n  dim:\n    values: {state: on, brightness: 300, rgb_color: [1, 2, 3]}\n",
+        "looks.dim.values.brightness:",
+    ),
+    "two kinds in one look": (
+        "looks.yaml",
+        "looks:\n  both:\n    lamps: library\n    scene: scene.library_dusk\n    values: {state: off}\n",
+        "looks.both: a look is one of scene, preset, values and actions",
+    ),
+    "a look of no kind": (
+        "looks.yaml",
+        "looks:\n  empty:\n    lamps: library\n",
+        "looks.empty: a look is one of scene, preset, values and actions",
+    ),
+    "a scene without its lamps": (
+        "looks.yaml",
+        "looks:\n  dusk:\n    scene: scene.library_dusk\n",
+        "looks.dusk: a look of scene names its lamps",
+    ),
+    "a scene that is no scene entity": (
+        "looks.yaml",
+        "looks:\n  dusk:\n    lamps: library\n    scene: light.library_ceiling\n",
+        "looks.dusk.scene:",
+    ),
+    "a preset without its option": (
+        "looks.yaml",
+        "looks:\n  tide:\n    lamps: light.atelier_board\n    preset: {select: select.atelier_board_preset}\n",
+        "looks.tide.preset.option:",
+    ),
+    "dynamic on values": (
+        "looks.yaml",
+        "looks:\n  dark:\n    values: {state: off}\n    dynamic: true\n",
+        "looks.dark.dynamic: only a scene is dynamic",
+    ),
+    "a transition on a preset": (
+        "looks.yaml",
+        "looks:\n  tide:\n    lamps: light.atelier_board\n    transition: 2\n"
+        "    preset: {select: select.atelier_board_preset, option: Tide}\n",
+        "looks.tide.transition: only a scene or values take a transition",
+    ),
+    "action calls sent lamp by lamp": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    split: true\n    actions:\n      - action: rest_command.board\n",
+        "looks.wave.split: action calls cannot be sent lamp by lamp",
+    ),
+    "an action call that is no action": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: not an action\n",
+        "looks.wave.actions.0.action:",
+    ),
+    "a template that does not compile": (
+        "looks.yaml",
+        "looks:\n  wave:\n    lamps: atelier\n    actions:\n      - action: rest_command.board\n"
+        "        data: {body: '{{ states( }}'}\n",
+        "looks.wave.actions.0.data",
+    ),
+    "a lamp in two rooms": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [light.stairs_upper]\n",
+        "rooms.yaml: rooms.stairs: light.stairs_upper stands in room porch too",
+    ),
+    "a lamp twice in a room": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [light.porch, light.porch]\n",
+        "more.yaml: rooms.porch: light.porch stands twice",
+    ),
+    "a lamp that is no light": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [switch.porch]\n",
+        "more.yaml: rooms.porch.lamps.0:",
+    ),
+    "a room without lamps": (
+        "more.yaml",
+        "rooms:\n  porch: {}\n",
+        "more.yaml: rooms.porch.lamps: required key not provided",
+    ),
+    "a set's lamp in no room": (
+        "more.yaml",
+        "sets:\n  porch: [light.porch]\n",
+        "more.yaml: sets.porch: light.porch stands in no room",
+    ),
+    "a set named as a room": (
+        "more.yaml",
+        "sets:\n  library: [light.library_shelf]\n",
+        "more.yaml: sets.library: a room has this name",
+    ),
+    "a source's slot that is no slot": (
+        "more.yaml",
+        "sources:\n  doorbell: {slots: [visitor]}\n",
+        "more.yaml: sources.doorbell: visitor is no slot",
+    ),
+    "a slot twice": (
+        "slots.yaml",
+        "slots: [alarm, rule, alarm]\n",
+        "slots.yaml: slots: alarm stands twice",
+    ),
+    "slots in two files": (
+        "more.yaml",
+        "slots: [rule]\n",
+        "slots stand in",
+    ),
+    "a name in two files": (
+        "more.yaml",
+        "looks:\n  warm_low:\n    values: {state: off}\n",
+        "more.yaml: looks.warm_low stands in looks.yaml already",
+    ),
+    "a name that is not lower case": (
+        "more.yaml",
+        "looks:\n  WarmLow:\n    values: {state: off}\n",
+        "looks.WarmLow: 'WarmLow' is no name",
+    ),
+    "a name YAML reads as false": (
+        "more.yaml",
+        "looks:\n  off:\n    values: {state: off}\n",
+        "looks.False: False is no name: YAML reads on, off, yes and no as true or false; quote the name",
+    ),
+    "an unknown section": (
+        "more.yaml",
+        "scenes:\n  dusk: {}\n",
+        "more.yaml: 'scenes' is no section",
+    ),
+    "an unknown key in a look": (
+        "more.yaml",
+        "looks:\n  dark:\n    values: {state: off}\n    speed: 3\n",
+        "more.yaml: looks.dark.speed: not a valid option",
+    ),
+    "a file that is no mapping": (
+        "more.yaml",
+        "- rooms\n",
+        "more.yaml: a table file is a mapping of sections",
+    ),
+    "a file that is no YAML": (
+        "more.yaml",
+        "rooms: [unclosed\n",
+        "more.yaml: while parsing",
+    ),
+}
+
+
+class TablesCase(EngineCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.folder = self.config_dir / "lightdesk"
+        shutil.copytree(EXAMPLE, self.folder)
+
+    def write(self, file: str, text: str) -> None:
+        (self.folder / file).write_text(text, encoding="utf-8")
+
+    async def reload(self) -> None:
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+
+
+class ExampleHomeTests(TablesCase):
+    async def test_the_example_home_loads(self) -> None:
+        self.assertTrue(await self.setup_engine())
+        tables = self.hass.data[DATA].tables
+        self.assertEqual(set(tables.rooms), {"library", "atelier", "stairs"})
+        self.assertEqual(tables.rooms["atelier"], ("light.atelier_board", "light.atelier_bench"))
+        self.assertEqual(tables.slots, ("alarm", "away", "stream", "hand", "rule"))
+        self.assertEqual(tables.sources["wall_dimmer"], ("hand",))
+        self.assertEqual(
+            set(tables.looks),
+            {"library_dusk", "library_bright", "atelier_tide", "atelier_wave", "warm_low", "alarm_red", "off"},
+        )
+
+    async def test_each_kind_of_look(self) -> None:
+        await self.setup_engine()
+        looks = self.hass.data[DATA].tables.looks
+        dusk = looks["library_dusk"]
+        self.assertEqual(
+            (dusk.kind, dusk.body, dusk.lamps, dusk.dynamic), ("scene", "scene.library_dusk", "library", True)
+        )
+        self.assertEqual(looks["library_bright"].transition, 2.0)
+        self.assertEqual(looks["atelier_tide"].body, {"select": "select.atelier_board_preset", "option": "Tide"})
+        self.assertEqual(looks["alarm_red"].body, {"state": True, "brightness": 255, "rgb_color": (255, 0, 0)})
+        self.assertEqual(looks["off"].body, {"state": False})
+        self.assertIsNone(looks["off"].lamps)
+
+    async def test_split_and_again(self) -> None:
+        await self.setup_engine()
+        looks = self.hass.data[DATA].tables.looks
+        self.assertEqual(
+            {name: (look.split, look.again) for name, look in looks.items()},
+            {
+                "library_dusk": (False, True),
+                "library_bright": (False, True),
+                "atelier_tide": (False, True),
+                "atelier_wave": (False, False),
+                "warm_low": (True, True),
+                "alarm_red": (True, True),
+                "off": (True, True),
+            },
+        )
+
+    async def test_action_data_is_kept_for_the_send(self) -> None:
+        """Data is worked out at send time: the tables keep the template, not a value."""
+        await self.setup_engine()
+        call = self.hass.data[DATA].tables.looks["atelier_wave"].body[0]
+        self.assertEqual(call["action"], "rest_command.atelier_board")
+        self.assertIsInstance(call["data"]["body"], Template)
+        self.hass.states.async_set("input_number.atelier_level", "40")
+        self.assertEqual(call["data"]["body"].async_render(parse_result=False)[:23], '{"on": true, "bri": 40,')
+
+    async def test_addresses(self) -> None:
+        await self.setup_engine()
+        tables = self.hass.data[DATA].tables
+        self.assertEqual(tables.lamps("stairs"), ("light.stairs_upper", "light.stairs_lower"))
+        self.assertEqual(tables.lamps("reading_corner"), ("light.library_reading", "light.library_shelf"))
+        self.assertEqual(tables.lamps("light.atelier_bench"), ("light.atelier_bench",))
+        self.assertIsNone(tables.lamps("light.cellar"))
+        self.assertIsNone(tables.lamps("cellar"))
+
+    async def test_the_readme_example_loads(self) -> None:
+        """The README shows the example home's tables; they load as the example's files do."""
+        readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+        block = readme.split("## Tables", 1)[1].split("```yaml\n", 1)[1].split("```", 1)[0]
+        for path in self.folder.iterdir():
+            path.unlink()
+        self.write("home.yaml", block)
+        self.assertTrue(await self.setup_engine())
+        shown = self.hass.data[DATA].tables
+        self.assertEqual(shown, check(await self.hass.async_add_executor_job(read_folder, EXAMPLE)))
+
+    async def test_entities_are_not_looked_up(self) -> None:
+        """Whether a scene exists changes at run time; the tables load without it."""
+        await self.setup_engine()
+        self.assertIsNone(self.hass.states.get("scene.library_dusk"))
+        self.assertIn("library_dusk", self.hass.data[DATA].tables.looks)
+
+    async def test_another_folder(self) -> None:
+        shutil.move(self.folder, self.config_dir / "elsewhere")
+        self.assertTrue(await self.setup_engine(f"{DOMAIN}:\n  tables: elsewhere\n"))
+        self.assertEqual(self.hass.data[DATA].folder, self.config_dir / "elsewhere")
+
+    async def test_one_file_holds_the_same(self) -> None:
+        whole = "".join((EXAMPLE / name).read_text(encoding="utf-8") for name in ("rooms.yaml", "slots.yaml"))
+        whole += (EXAMPLE / "looks.yaml").read_text(encoding="utf-8")
+        for path in self.folder.iterdir():
+            path.unlink()
+        self.write("home.yaml", whole)
+        self.assertTrue(await self.setup_engine())
+        self.assertEqual(len(self.hass.data[DATA].tables.looks), 7)
+
+    async def test_other_files_are_not_read(self) -> None:
+        self.write("notes.txt", "not a table")
+        self.write("old.yaml.bak", "rooms: [broken\n")
+        (self.folder / "drafts").mkdir()
+        (self.folder / "drafts" / "draft.yaml").write_text("rooms: [broken\n", encoding="utf-8")
+        self.assertTrue(await self.setup_engine())
+
+    async def test_an_empty_file_is_allowed(self) -> None:
+        self.write("empty.yaml", "# nothing yet\n")
+        self.assertTrue(await self.setup_engine())
+
+
+class RefusedTests(TablesCase):
+    async def test_each_mistake_is_refused_with_its_reason(self) -> None:
+        self.assertTrue(await self.setup_engine())
+        desk = self.hass.data[DATA]
+        good = desk.tables
+        originals = {path.name: path.read_text(encoding="utf-8") for path in self.folder.iterdir()}
+        for mistake, (file, text, reason) in MISTAKES.items():
+            with self.subTest(mistake):
+                self.write(file, text)
+                with self.assertRaises(HomeAssistantError) as raised:
+                    await self.reload()
+                self.assertIn(reason, str(raised.exception))
+                self.assertIn("the last good tables stay", str(raised.exception))
+                self.assertIs(desk.tables, good)
+                (self.folder / file).unlink()
+                for name, content in originals.items():
+                    self.write(name, content)
+
+    async def test_every_reason_is_given(self) -> None:
+        await self.setup_engine()
+        self.write("more.yaml", "sets:\n  porch: [light.porch]\nsources:\n  doorbell: {slots: [visitor]}\n")
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.reload()
+        self.assertIn("sets.porch: light.porch stands in no room", str(raised.exception))
+        self.assertIn("sources.doorbell: visitor is no slot", str(raised.exception))
+
+    async def test_no_slots_and_no_rooms(self) -> None:
+        await self.setup_engine()
+        (self.folder / "rooms.yaml").unlink()
+        (self.folder / "slots.yaml").unlink()
+        self.write("looks.yaml", "looks: {}\n")
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.reload()
+        self.assertIn("slots: none given", str(raised.exception))
+        self.assertIn("rooms: none given", str(raised.exception))
+
+    async def test_broken_tables_at_setup(self) -> None:
+        self.write("looks.yaml", "looks:\n  dusk:\n    lamps: nowhere\n    scene: scene.library_dusk\n")
+        with self.assertLogs("custom_components.tyc_lightdesk", logging.ERROR) as logs:
+            self.assertFalse(await self.setup_engine())
+        self.assertIn("looks.dusk.lamps: no room, set or lamp of a room is named 'nowhere'", logs.output[0])
+        self.assertNotIn(DATA, self.hass.data)
+
+    async def test_no_folder_at_setup(self) -> None:
+        shutil.rmtree(self.folder)
+        with self.assertLogs("custom_components.tyc_lightdesk", logging.ERROR) as logs:
+            self.assertFalse(await self.setup_engine())
+        self.assertIn("lightdesk: no such folder", logs.output[0])
+
+    async def test_a_folder_without_tables(self) -> None:
+        for path in self.folder.iterdir():
+            path.unlink()
+        with self.assertLogs("custom_components.tyc_lightdesk", logging.ERROR) as logs:
+            self.assertFalse(await self.setup_engine())
+        self.assertIn("lightdesk: no *.yaml file", logs.output[0])
+
+
+class ReloadTests(TablesCase):
+    async def test_a_reload_takes_good_tables_without_a_restart(self) -> None:
+        await self.setup_engine()
+        desk = self.hass.data[DATA]
+        self.write(
+            "more.yaml",
+            "looks:\n  stairs_dim:\n    lamps: stairs\n    values: {state: on, brightness: 9, xy_color: [0.5, 0.4]}\n",
+        )
+        await self.reload()
+        self.assertIn("stairs_dim", desk.tables.looks)
+        self.assertEqual(desk.tables.looks["stairs_dim"].body["xy_color"], (0.5, 0.4))
+
+    async def test_after_a_refused_reload_a_good_one_is_taken(self) -> None:
+        await self.setup_engine()
+        desk = self.hass.data[DATA]
+        self.write("more.yaml", "sources:\n  doorbell: {slots: [visitor]}\n")
+        with self.assertRaises(HomeAssistantError):
+            await self.reload()
+        self.assertNotIn("doorbell", desk.tables.sources)
+        self.write("more.yaml", "sources:\n  doorbell: {slots: [rule]}\n")
+        await self.reload()
+        self.assertEqual(desk.tables.sources["doorbell"], ("rule",))

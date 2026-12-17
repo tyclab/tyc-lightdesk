@@ -1,0 +1,283 @@
+"""A home's tables: read from one folder and checked whole.
+
+Every `*.yaml` file directly in the folder is read, in name order. Each holds sections (rooms, sets, slots, sources,
+looks); a section may be split over files, a name may stand in one file only, and `slots` in one file. The tables
+are refused whole, with every reason, if any check fails. Whether a scene, a select or an action exists in Home
+Assistant is not checked here: that changes at run time.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import voluptuous as vol
+import yaml
+from homeassistant.helpers import config_validation as cv
+
+SECTIONS = ("rooms", "sets", "slots", "sources", "looks")
+KINDS = ("scene", "preset", "values", "actions")
+COLOURS = ("color_temp_kelvin", "hs_color", "rgb_color", "rgbw_color", "rgbww_color", "xy_color")
+NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+class TablesError(Exception):
+    """The tables were refused; `reasons` holds every reason."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
+
+
+@dataclass(frozen=True)
+class Look:
+    name: str
+    kind: str
+    """One of KINDS."""
+    body: Any
+    """The scene's entity id; the preset's select and option; the values; or the action calls, templates kept."""
+    lamps: str | None
+    """The address the look changes; None for values that set the lamps their wish names."""
+    split: bool
+    """Whether the look may be sent lamp by lamp."""
+    again: bool
+    """Whether the look may be sent again."""
+    dynamic: bool | None = None
+    transition: float | None = None
+
+
+@dataclass(frozen=True)
+class Tables:
+    rooms: dict[str, tuple[str, ...]]
+    sets: dict[str, tuple[str, ...]]
+    slots: tuple[str, ...]
+    """Highest first."""
+    sources: dict[str, tuple[str, ...]]
+    """The slots each source may wish in."""
+    looks: dict[str, Look]
+
+    def lamps(self, address: str) -> tuple[str, ...] | None:
+        """The lamps of a room, a set or a lamp of a room; None for anything else."""
+        if address in self.rooms:
+            return self.rooms[address]
+        if address in self.sets:
+            return self.sets[address]
+        if any(address in lamps for lamps in self.rooms.values()):
+            return (address,)
+        return None
+
+
+def _name(value: Any) -> str:
+    if isinstance(value, bool):
+        raise vol.Invalid(f"{value!r} is no name: YAML reads on, off, yes and no as true or false; quote the name")
+    if not isinstance(value, str) or not NAME.match(value):
+        raise vol.Invalid(f"{value!r} is no name: lower-case letters, digits and underscores, starting with a letter")
+    return value
+
+
+def _entity(domain: str) -> Callable[[Any], str]:
+    return vol.All(cv.entity_id, cv.entity_domain(domain))
+
+
+def _numbers(*ranges: tuple[float, float]) -> Callable[[Any], tuple]:
+    return vol.All(
+        vol.ExactSequence([vol.All(vol.Coerce(float), vol.Range(min=low, max=high)) for low, high in ranges]),
+        vol.Coerce(tuple),
+    )
+
+
+def _bytes(count: int) -> Callable[[Any], tuple]:
+    return vol.All(vol.ExactSequence([cv.byte] * count), vol.Coerce(tuple))
+
+
+def _whole(values: dict) -> dict:
+    """On sets a brightness and exactly one colour, so that nothing of an earlier look stays; off sets neither."""
+    colours = [key for key in COLOURS if key in values]
+    if values["state"]:
+        if "brightness" not in values:
+            raise vol.Invalid("values that are on need a brightness")
+        if len(colours) != 1:
+            raise vol.Invalid(f"values that are on need exactly one colour of {', '.join(COLOURS)}")
+    elif colours or "brightness" in values:
+        raise vol.Invalid("values that are off take no brightness and no colour")
+    return values
+
+
+_LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
+ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
+SET = _LAMPS
+SLOTS = vol.All(cv.ensure_list, vol.Length(min=1), [_name])
+SOURCE = vol.Schema({vol.Required("slots"): vol.All(cv.ensure_list, vol.Length(min=1), [_name])})
+VALUES = vol.All(
+    vol.Schema(
+        {
+            vol.Required("state"): cv.boolean,
+            vol.Optional("brightness"): vol.All(vol.Coerce(int), vol.Range(min=1, max=255)),
+            vol.Optional("color_temp_kelvin"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            vol.Optional("hs_color"): _numbers((0, 360), (0, 100)),
+            vol.Optional("rgb_color"): _bytes(3),
+            vol.Optional("rgbw_color"): _bytes(4),
+            vol.Optional("rgbww_color"): _bytes(5),
+            vol.Optional("xy_color"): _numbers((0, 1), (0, 1)),
+        }
+    ),
+    _whole,
+)
+LOOK = vol.Schema(
+    {
+        vol.Optional("lamps"): cv.string,
+        vol.Exclusive("scene", "kind", msg="a look is one of scene, preset, values and actions"): _entity("scene"),
+        vol.Exclusive("preset", "kind", msg="a look is one of scene, preset, values and actions"): vol.Schema(
+            {vol.Required("select"): _entity("select"), vol.Required("option"): cv.string}
+        ),
+        vol.Exclusive("values", "kind", msg="a look is one of scene, preset, values and actions"): VALUES,
+        vol.Exclusive("actions", "kind", msg="a look is one of scene, preset, values and actions"): vol.All(
+            cv.ensure_list, vol.Length(min=1), [cv.SERVICE_SCHEMA]
+        ),
+        vol.Optional("dynamic"): cv.boolean,
+        vol.Optional("transition"): vol.All(vol.Coerce(float), vol.Range(min=0, max=6553)),
+        vol.Optional("split"): cv.boolean,
+        vol.Optional("again", default=True): cv.boolean,
+    }
+)
+
+
+def read_folder(folder: Path) -> list[tuple[str, Any]]:
+    """Each table file's name and content, in name order. Runs in the executor."""
+    if not folder.is_dir():
+        raise TablesError([f"{folder}: no such folder"])
+    paths = sorted(path for path in folder.glob("*.yaml") if path.is_file())
+    if not paths:
+        raise TablesError([f"{folder}: no *.yaml file"])
+    docs, reasons = [], []
+    for path in paths:
+        try:
+            with path.open(encoding="utf-8") as stream:
+                docs.append((path.name, yaml.safe_load(stream)))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+            reasons.append(f"{path.name}: {err}")
+    if reasons:
+        raise TablesError(reasons)
+    return docs
+
+
+def _invalid(where: str, err: vol.Invalid) -> list[str]:
+    errors = err.errors if isinstance(err, vol.MultipleInvalid) else [err]
+    # An exclusive group shows in the path as `<kind>`; the message names the kinds.
+    return [
+        f"{'.'.join([where, *(str(key) for key in error.path if not str(key).startswith('<'))])}: {error.msg}"
+        for error in errors
+    ]
+
+
+def check(docs: list[tuple[str, Any]]) -> Tables:
+    """Check the files' sections whole. Runs in the event loop: action calls compile their templates there."""
+    reasons: list[str] = []
+    found: dict[str, dict[str, tuple[str, Any]]] = {section: {} for section in SECTIONS if section != "slots"}
+    slots: tuple[str, Any] | None = None
+    for file, doc in docs:
+        if doc is None:
+            continue
+        if not isinstance(doc, dict):
+            reasons.append(f"{file}: a table file is a mapping of sections")
+            continue
+        for section, body in doc.items():
+            if section not in SECTIONS:
+                reasons.append(f"{file}: {section!r} is no section; the sections are {', '.join(SECTIONS)}")
+            elif section == "slots":
+                if slots is not None:
+                    reasons.append(f"{file}: slots stand in {slots[0]} already")
+                else:
+                    slots = (file, body)
+            elif not isinstance(body, dict):
+                reasons.append(f"{file}: {section}: a mapping of names")
+            else:
+                for name, value in body.items():
+                    if name in found[section]:
+                        reasons.append(f"{file}: {section}.{name} stands in {found[section][name][0]} already")
+                    else:
+                        found[section][name] = (file, value)
+
+    def entries(section: str, schema: Callable[[Any], Any]) -> dict[str, Any]:
+        good = {}
+        for name, (file, value) in found[section].items():
+            try:
+                good[_name(name)] = schema(value)
+            except vol.Invalid as err:
+                reasons.extend(_invalid(f"{file}: {section}.{name}", err))
+        return good
+
+    rooms = {name: tuple(room["lamps"]) for name, room in entries("rooms", ROOM).items()}
+    sets = {name: tuple(lamps) for name, lamps in entries("sets", SET).items()}
+    sources = {name: tuple(source["slots"]) for name, source in entries("sources", SOURCE).items()}
+    looks = entries("looks", LOOK)
+    order: tuple[str, ...] = ()
+    if slots is None:
+        reasons.append("slots: none given")
+    else:
+        try:
+            order = tuple(SLOTS(slots[1]))
+        except vol.Invalid as err:
+            reasons.extend(_invalid(f"{slots[0]}: slots", err))
+        for slot in {slot for slot in order if order.count(slot) > 1}:
+            reasons.append(f"{slots[0]}: slots: {slot} stands twice")
+    if not found["rooms"]:
+        reasons.append("rooms: none given")
+
+    for section, groups in (("rooms", rooms), ("sets", sets)):
+        for name, lamps in groups.items():
+            for lamp in sorted({lamp for lamp in lamps if lamps.count(lamp) > 1}):
+                reasons.append(f"{found[section][name][0]}: {section}.{name}: {lamp} stands twice")
+    room_of: dict[str, str] = {}
+    for room, lamps in rooms.items():
+        for lamp in lamps:
+            if lamp in room_of and room_of[lamp] != room:
+                reasons.append(f"{found['rooms'][room][0]}: rooms.{room}: {lamp} stands in room {room_of[lamp]} too")
+            room_of.setdefault(lamp, room)
+    for name, lamps in sets.items():
+        file = found["sets"][name][0]
+        if name in rooms:
+            reasons.append(f"{file}: sets.{name}: a room has this name")
+        for lamp in lamps:
+            if lamp not in room_of:
+                reasons.append(f"{file}: sets.{name}: {lamp} stands in no room")
+    for name, allowed in sources.items():
+        for slot in allowed:
+            if slot not in order:
+                reasons.append(f"{found['sources'][name][0]}: sources.{name}: {slot} is no slot")
+
+    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, looks={})
+    for name, look in looks.items():
+        file = found["looks"][name][0]
+        kind = next((kind for kind in KINDS if kind in look), None)
+        if kind is None:
+            reasons.append(f"{file}: looks.{name}: a look is one of scene, preset, values and actions")
+            continue
+        lamps = look.get("lamps")
+        if lamps is None and kind != "values":
+            reasons.append(f"{file}: looks.{name}: a look of {kind} names its lamps")
+        elif lamps is not None and tables.lamps(lamps) is None:
+            reasons.append(f"{file}: looks.{name}.lamps: no room, set or lamp of a room is named {lamps!r}")
+        if "dynamic" in look and kind != "scene":
+            reasons.append(f"{file}: looks.{name}.dynamic: only a scene is dynamic")
+        if "transition" in look and kind not in ("scene", "values"):
+            reasons.append(f"{file}: looks.{name}.transition: only a scene or values take a transition")
+        split = look.get("split", kind == "values")
+        if split and kind == "actions":
+            reasons.append(f"{file}: looks.{name}.split: action calls cannot be sent lamp by lamp")
+        tables.looks[name] = Look(
+            name=name,
+            kind=kind,
+            body=look[kind],
+            lamps=lamps,
+            split=split,
+            again=look["again"],
+            dynamic=look.get("dynamic"),
+            transition=look.get("transition"),
+        )
+    if reasons:
+        raise TablesError(reasons)
+    return tables

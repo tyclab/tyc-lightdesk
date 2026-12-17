@@ -1,0 +1,27 @@
+# What a wish can show.
+looks:
+  library_dusk:
+    lamps: library
+    scene: scene.library_dusk
+    dynamic: true
+  library_bright:
+    lamps: library
+    scene: scene.library_bright
+    transition: 2
+  atelier_tide:
+    lamps: board
+    preset: {select: select.atelier_board_preset, option: Tide}
+  atelier_wave:
+    lamps: board
+    again: false
+    actions:
+      - action: rest_command.atelier_board
+        data:
+          body: >-
+            {"on": true, "bri": {{ states('input_number.atelier_level') | int(128) }}, "seg": [{"fx": 9}]}
+  warm_low:
+    values: {state: on, brightness: 60, color_temp_kelvin: 2400}
+  alarm_red:
+    values: {state: on, brightness: 255, rgb_color: [255, 0, 0]}
+  "off":
+    values: {state: off}

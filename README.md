@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Status: under construction. This version sets up and does nothing else; it does not read the tables below yet. What
+Status: under construction. This version loads and checks its tables; it takes no wish and sends nothing yet. What
 the engine shall do is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
 
 ## Install
@@ -15,9 +15,13 @@ the engine shall do is written in [`openspec/changes/add-light-engine/`](openspe
 
    ```yaml
    tyc_lightdesk:
+     tables: lightdesk # the tables' folder, next to configuration.yaml; this is the default
    ```
 
-3. Put your tables into the folder `lightdesk/` next to `configuration.yaml`, then restart Home Assistant.
+3. Put your tables into that folder, then restart Home Assistant.
+
+After a change to the tables, call the action `tyc_lightdesk.reload`: no restart is needed. A change of `tables:`
+in `configuration.yaml` takes a restart.
 
 ## Tables
 
@@ -64,11 +68,13 @@ looks:
   library_bright:
     lamps: library
     scene: scene.library_bright
+    transition: 2
   atelier_tide:
     lamps: board
     preset: {select: select.atelier_board_preset, option: Tide}
   atelier_wave:
     lamps: board
+    again: false
     actions:
       - action: rest_command.atelier_board
         data:
@@ -89,17 +95,35 @@ A look is one of four kinds:
 
 | Kind      | Fields                                              | What it sets                                         |
 | --------- | --------------------------------------------------- | ---------------------------------------------------- |
-| `scene`   | a `scene` entity; `dynamic` (true or false) for a scene that moves, `transition` | what the scene sets |
+| `scene`   | a `scene` entity; `dynamic` (true or false) for a scene that moves | what the scene sets |
 | `preset`  | `select`, a `select` entity, and its `option`       | what the board's preset sets                         |
-| `values`  | `state`; when on, `brightness` (1 to 255) and exactly one colour: `color_temp_kelvin`, `hs_color`, `rgb_color`, `rgbw_color`, `rgbww_color` or `xy_color`; `transition` | the whole lamp, so that nothing of an earlier look stays |
+| `values`  | `state`; when on, `brightness` (1 to 255) and exactly one colour: `color_temp_kelvin`, `hs_color`, `rgb_color`, `rgbw_color`, `rgbww_color` or `xy_color` | the whole lamp, so that nothing of an earlier look stays |
 | `actions` | a list of action calls; templates in their data are worked out when the look is sent | what the calls set |
 
 Every look names its `lamps`, the address it changes; a look of values may leave them out and then sets the lamps
-its wish names. Two more fields, both optional:
+its wish names. More fields, all optional:
 
+- `transition`: seconds, for a scene or values.
 - `split`: whether the look may be sent lamp by lamp. True for values, false for the others; never true for action
   calls.
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
+
+YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
+
+### Checks
+
+The engine checks the tables whole when it sets up and at each reload. If any check fails, it refuses them with
+every reason, each naming the file and the entry: at setup the engine does not set up; at a reload the action fails
+and the last good tables stay. Among the checks:
+
+- every section is one of the five, every name is a name, and a name stands in one file only;
+- a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
+- every slot stands once, and every slot a source names is a slot;
+- a look is exactly one kind, with that kind's fields; its `lamps` is an address; values set a whole lamp;
+- an action call is an action, and its templates compile.
+
+Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
+while Home Assistant runs.
 
 ## Requirements and tests
 
