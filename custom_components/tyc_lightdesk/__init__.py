@@ -1,8 +1,9 @@
 """Lightdesk: a light engine that decides per lamp which wish wins, from a home's tables.
 
-Set up from configuration.yaml (`tyc_lightdesk:`); there is no config flow. The tables are read from one folder at
-setup and again on the action `tyc_lightdesk.reload`. Tables that fail a check are refused whole: at setup the
-engine does not set up; at a reload the action fails with the reasons and the last good tables stay.
+Set up from configuration.yaml (`tyc_lightdesk:`, no options); there is no config flow. The tables are read from the
+folder `lightdesk/` next to configuration.yaml at setup and again on the admin action `tyc_lightdesk.reload`. Tables
+that fail a check are refused whole: at setup the engine does not start and says why in the log and as a repair
+issue; at a reload the action fails with the reasons and the last good tables stay.
 """
 
 from __future__ import annotations
@@ -10,27 +11,21 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
 from .tables import Tables, TablesError, check, read_folder
 
 DOMAIN = "tyc_lightdesk"
-DEFAULT_FOLDER = "lightdesk"
+FOLDER = "lightdesk"
+ISSUE = "tables_refused"
 LOGGER = logging.getLogger(__name__)
-CONFIG_SCHEMA = vol.Schema(
-    {
-        DOMAIN: vol.All(
-            lambda value: value or {},
-            vol.Schema({vol.Optional("tables", default=DEFAULT_FOLDER): cv.string}),
-        )
-    },
-    extra=vol.ALLOW_EXTRA,
-)
+CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
 
 
 class Lightdesk:
@@ -60,12 +55,23 @@ DATA: HassKey[Lightdesk] = HassKey(DOMAIN)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    desk = Lightdesk(hass, Path(hass.config.path(config[DOMAIN]["tables"])))
+    desk = Lightdesk(hass, Path(hass.config.path(FOLDER)))
     try:
         await desk.async_load()
     except TablesError as err:
-        LOGGER.error("Tables of %s refused: %s", desk.folder, "; ".join(err.reasons))
+        reasons = "; ".join(err.reasons)
+        LOGGER.error("Tables of %s refused, the engine does not start: %s", desk.folder, reasons)
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE,
+            translation_placeholders={"folder": str(desk.folder), "reasons": reasons},
+        )
         return False
+    ir.async_delete_issue(hass, DOMAIN, ISSUE)
     hass.data[DATA] = desk
 
     async def reload(call: ServiceCall) -> None:
@@ -77,5 +83,5 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 f"Tables of {desk.folder} refused, the last good tables stay: {'; '.join(err.reasons)}"
             ) from err
 
-    hass.services.async_register(DOMAIN, "reload", reload)
+    async_register_admin_service(hass, DOMAIN, "reload", reload)
     return True

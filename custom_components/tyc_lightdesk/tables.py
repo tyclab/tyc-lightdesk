@@ -60,14 +60,18 @@ class Tables:
     looks: dict[str, Look]
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
-        """The lamps of a room, a set or a lamp of a room; None for anything else."""
+        """The lamps of a room or a set; None for anything else."""
         if address in self.rooms:
             return self.rooms[address]
-        if address in self.sets:
-            return self.sets[address]
-        if any(address in lamps for lamps in self.rooms.values()):
-            return (address,)
-        return None
+        return self.sets.get(address)
+
+    def no_address(self, address: str) -> str | None:
+        """Why this is no address, or None. A single lamp is addressed by a set that holds it."""
+        if self.lamps(address) is not None:
+            return None
+        if "." in address:
+            return f"{address!r} is a lamp's entity, no address: name a set that holds it"
+        return f"no room or set is named {address!r}"
 
 
 def _name(value: Any) -> str:
@@ -145,6 +149,26 @@ LOOK = vol.Schema(
 )
 
 
+class _Twice(Exception):
+    def __init__(self, key: str, line: int) -> None:
+        super().__init__(f"line {line}: {key} stands twice")
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML's safe loader, except that a key written twice in one mapping is refused, not overwritten."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise _Twice(key_node.value, key_node.start_mark.line + 1)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def read_folder(folder: Path) -> list[tuple[str, Any]]:
     """Each table file's name and content, in name order. Runs in the executor."""
     if not folder.is_dir():
@@ -156,8 +180,8 @@ def read_folder(folder: Path) -> list[tuple[str, Any]]:
     for path in paths:
         try:
             with path.open(encoding="utf-8") as stream:
-                docs.append((path.name, yaml.safe_load(stream)))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
+                docs.append((path.name, yaml.load(stream, Loader=_Loader)))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, _Twice) as err:
             reasons.append(f"{path.name}: {err}")
     if reasons:
         raise TablesError(reasons)
@@ -178,6 +202,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     reasons: list[str] = []
     found: dict[str, dict[str, tuple[str, Any]]] = {section: {} for section in SECTIONS if section != "slots"}
     slots: tuple[str, Any] | None = None
+    slots_twice = False
     for file, doc in docs:
         if doc is None:
             continue
@@ -190,6 +215,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             elif section == "slots":
                 if slots is not None:
                     reasons.append(f"{file}: slots stand in {slots[0]} already")
+                    slots_twice = True
                 else:
                     slots = (file, body)
             elif not isinstance(body, dict):
@@ -235,7 +261,11 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     for room, lamps in rooms.items():
         for lamp in lamps:
             if lamp in room_of and room_of[lamp] != room:
-                reasons.append(f"{found['rooms'][room][0]}: rooms.{room}: {lamp} stands in room {room_of[lamp]} too")
+                first = room_of[lamp]
+                reasons.append(
+                    f"{found['rooms'][first][0]}: rooms.{first} and {found['rooms'][room][0]}: rooms.{room}: "
+                    f"{lamp} stands in both"
+                )
             room_of.setdefault(lamp, room)
     for name, lamps in sets.items():
         file = found["sets"][name][0]
@@ -244,7 +274,8 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         for lamp in lamps:
             if lamp not in room_of:
                 reasons.append(f"{file}: sets.{name}: {lamp} stands in no room")
-    for name, allowed in sources.items():
+    # With slots in two files the order is unknown: no source is checked against it.
+    for name, allowed in sources.items() if not slots_twice else ():
         for slot in allowed:
             if slot not in order:
                 reasons.append(f"{found['sources'][name][0]}: sources.{name}: {slot} is no slot")
@@ -259,8 +290,8 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         lamps = look.get("lamps")
         if lamps is None and kind != "values":
             reasons.append(f"{file}: looks.{name}: a look of {kind} names its lamps")
-        elif lamps is not None and tables.lamps(lamps) is None:
-            reasons.append(f"{file}: looks.{name}.lamps: no room, set or lamp of a room is named {lamps!r}")
+        elif lamps is not None and (reason := tables.no_address(lamps)):
+            reasons.append(f"{file}: looks.{name}.lamps: {reason}")
         if "dynamic" in look and kind != "scene":
             reasons.append(f"{file}: looks.{name}.dynamic: only a scene is dynamic")
         if "transition" in look and kind not in ("scene", "values"):

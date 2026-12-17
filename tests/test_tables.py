@@ -6,7 +6,11 @@ import logging
 import shutil
 from pathlib import Path
 
-from homeassistant.exceptions import HomeAssistantError
+import probatio
+from homeassistant import auth
+from homeassistant.core import Context
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.template import Template
 
 from custom_components.tyc_lightdesk import DATA
@@ -21,12 +25,12 @@ MISTAKES = {
     "a look names no address": (
         "looks.yaml",
         "looks:\n  dusk:\n    lamps: nowhere\n    scene: scene.library_dusk\n",
-        "looks.yaml: looks.dusk.lamps: no room, set or lamp of a room is named 'nowhere'",
+        "looks.yaml: looks.dusk.lamps: no room or set is named 'nowhere'",
     ),
-    "a lamp that no room holds is no address": (
+    "a single lamp's entity is no address": (
         "looks.yaml",
-        "looks:\n  dusk:\n    lamps: light.cellar\n    scene: scene.library_dusk\n",
-        "looks.dusk.lamps: no room, set or lamp of a room is named 'light.cellar'",
+        "looks:\n  glow:\n    lamps: light.atelier_bench\n    scene: scene.atelier_glow\n",
+        "looks.yaml: looks.glow.lamps: 'light.atelier_bench' is a lamp's entity, no address: name a set that holds it",
     ),
     "values on without a colour": (
         "looks.yaml",
@@ -75,7 +79,7 @@ MISTAKES = {
     ),
     "a preset without its option": (
         "looks.yaml",
-        "looks:\n  tide:\n    lamps: light.atelier_board\n    preset: {select: select.atelier_board_preset}\n",
+        "looks:\n  tide:\n    lamps: board\n    preset: {select: select.atelier_board_preset}\n",
         "looks.tide.preset.option:",
     ),
     "dynamic on values": (
@@ -85,7 +89,7 @@ MISTAKES = {
     ),
     "a transition on a preset": (
         "looks.yaml",
-        "looks:\n  tide:\n    lamps: light.atelier_board\n    transition: 2\n"
+        "looks:\n  tide:\n    lamps: board\n    transition: 2\n"
         "    preset: {select: select.atelier_board_preset, option: Tide}\n",
         "looks.tide.transition: only a scene or values take a transition",
     ),
@@ -108,7 +112,7 @@ MISTAKES = {
     "a lamp in two rooms": (
         "more.yaml",
         "rooms:\n  porch:\n    lamps: [light.stairs_upper]\n",
-        "rooms.yaml: rooms.stairs: light.stairs_upper stands in room porch too",
+        "more.yaml: rooms.porch and rooms.yaml: rooms.stairs: light.stairs_upper stands in both",
     ),
     "a lamp twice in a room": (
         "more.yaml",
@@ -148,7 +152,17 @@ MISTAKES = {
     "slots in two files": (
         "more.yaml",
         "slots: [rule]\n",
-        "slots stand in",
+        "slots.yaml: slots stand in more.yaml already",
+    ),
+    "a section twice in one file": (
+        "more.yaml",
+        "looks:\n  dark:\n    values: {state: off}\nlooks:\n  dim:\n    values: {state: off}\n",
+        "more.yaml: line 4: looks stands twice",
+    ),
+    "a look written twice in one file": (
+        "more.yaml",
+        "looks:\n  dark:\n    values: {state: off}\n  dark:\n    values: {state: on}\n",
+        "more.yaml: line 4: dark stands twice",
     ),
     "a name in two files": (
         "more.yaml",
@@ -257,8 +271,8 @@ class ExampleHomeTests(TablesCase):
         tables = self.hass.data[DATA].tables
         self.assertEqual(tables.lamps("stairs"), ("light.stairs_upper", "light.stairs_lower"))
         self.assertEqual(tables.lamps("reading_corner"), ("light.library_reading", "light.library_shelf"))
-        self.assertEqual(tables.lamps("light.atelier_bench"), ("light.atelier_bench",))
-        self.assertIsNone(tables.lamps("light.cellar"))
+        self.assertEqual(tables.lamps("board"), ("light.atelier_board",))
+        self.assertIsNone(tables.lamps("light.atelier_bench"))
         self.assertIsNone(tables.lamps("cellar"))
 
     async def test_the_readme_example_loads(self) -> None:
@@ -277,11 +291,6 @@ class ExampleHomeTests(TablesCase):
         await self.setup_engine()
         self.assertIsNone(self.hass.states.get("scene.library_dusk"))
         self.assertIn("library_dusk", self.hass.data[DATA].tables.looks)
-
-    async def test_another_folder(self) -> None:
-        shutil.move(self.folder, self.config_dir / "elsewhere")
-        self.assertTrue(await self.setup_engine(f"{DOMAIN}:\n  tables: elsewhere\n"))
-        self.assertEqual(self.hass.data[DATA].folder, self.config_dir / "elsewhere")
 
     async def test_one_file_holds_the_same(self) -> None:
         whole = "".join((EXAMPLE / name).read_text(encoding="utf-8") for name in ("rooms.yaml", "slots.yaml"))
@@ -344,8 +353,32 @@ class RefusedTests(TablesCase):
         self.write("looks.yaml", "looks:\n  dusk:\n    lamps: nowhere\n    scene: scene.library_dusk\n")
         with self.assertLogs("custom_components.tyc_lightdesk", logging.ERROR) as logs:
             self.assertFalse(await self.setup_engine())
-        self.assertIn("looks.dusk.lamps: no room, set or lamp of a room is named 'nowhere'", logs.output[0])
+        self.assertIn("the engine does not start: looks.yaml: looks.dusk.lamps: no room or set", logs.output[0])
         self.assertNotIn(DATA, self.hass.data)
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "tables_refused")
+        self.assertEqual(issue.severity, ir.IssueSeverity.ERROR)
+        self.assertEqual(issue.translation_placeholders["folder"], str(self.folder))
+        self.assertIn("looks.dusk.lamps: no room or set is named 'nowhere'", issue.translation_placeholders["reasons"])
+
+    async def test_a_good_start_clears_the_issue(self) -> None:
+        ir.async_create_issue(
+            self.hass, DOMAIN, "tables_refused", is_fixable=False, severity=ir.IssueSeverity.ERROR, translation_key="x"
+        )
+        self.assertTrue(await self.setup_engine())
+        self.assertIsNone(ir.async_get(self.hass).async_get_issue(DOMAIN, "tables_refused"))
+
+    async def test_the_folder_option_is_gone(self) -> None:
+        with self.assertLogs("homeassistant.helpers.config_validation", logging.ERROR) as logs:
+            await self.setup_engine(f"{DOMAIN}:\n  tables: elsewhere\n")
+        self.assertIn("does not support any configuration parameters, got tables", logs.output[0])
+        self.assertEqual(self.hass.data[DATA].folder, self.config_dir / "lightdesk")
+
+    async def test_slots_in_two_files_bring_no_other_reason(self) -> None:
+        await self.setup_engine()
+        self.write("more.yaml", "slots: [rule]\n")
+        with self.assertRaises(HomeAssistantError) as raised:
+            await self.reload()
+        self.assertNotIn("is no slot", str(raised.exception))
 
     async def test_no_folder_at_setup(self) -> None:
         shutil.rmtree(self.folder)
@@ -362,6 +395,21 @@ class RefusedTests(TablesCase):
 
 
 class ReloadTests(TablesCase):
+    async def test_the_reload_takes_no_data(self) -> None:
+        await self.setup_engine()
+        with self.assertRaises(probatio.Invalid):
+            await self.hass.services.async_call(DOMAIN, "reload", {"folder": "elsewhere"}, blocking=True)
+
+    async def test_the_reload_is_an_admins(self) -> None:
+        await self.setup_engine()
+        self.hass.auth = await auth.auth_manager_from_config(self.hass, [], [])
+        # The first user Home Assistant creates is its owner.
+        owner = await self.hass.auth.async_create_user("owner", group_ids=[auth.const.GROUP_ID_ADMIN])
+        user = await self.hass.auth.async_create_user("guest", group_ids=[auth.const.GROUP_ID_USER])
+        with self.assertRaises(Unauthorized):
+            await self.hass.services.async_call(DOMAIN, "reload", blocking=True, context=Context(user_id=user.id))
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True, context=Context(user_id=owner.id))
+
     async def test_a_reload_takes_good_tables_without_a_restart(self) -> None:
         await self.setup_engine()
         desk = self.hass.data[DATA]

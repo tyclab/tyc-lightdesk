@@ -15,13 +15,15 @@ the engine shall do is written in [`openspec/changes/add-light-engine/`](openspe
 
    ```yaml
    tyc_lightdesk:
-     tables: lightdesk # the tables' folder, next to configuration.yaml; this is the default
    ```
 
-3. Put your tables into that folder, then restart Home Assistant.
+3. Put your tables into the folder `lightdesk/` next to `configuration.yaml`, then restart Home Assistant.
 
-After a change to the tables, call the action `tyc_lightdesk.reload`: no restart is needed. A change of `tables:`
-in `configuration.yaml` takes a restart.
+If the tables fail a check at a start, the engine does not start: it says why in Home Assistant's log and as a
+repair issue under Settings > System > Repairs. Correct the tables and restart.
+
+After a change to the tables, an administrator calls the action `tyc_lightdesk.reload`: no restart is needed. The
+action takes no data.
 
 ## Tables
 
@@ -113,13 +115,15 @@ YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"
 ### Checks
 
 The engine checks the tables whole when it sets up and at each reload. If any check fails, it refuses them with
-every reason, each naming the file and the entry: at setup the engine does not set up; at a reload the action fails
+every reason, each naming the file and the entry: at setup the engine does not start; at a reload the action fails
 and the last good tables stay. Among the checks:
 
+- no key stands twice in one mapping of a file;
 - every section is one of the five, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
 - every slot stands once, and every slot a source names is a slot;
-- a look is exactly one kind, with that kind's fields; its `lamps` is an address; values set a whole lamp;
+- a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
+  set a whole lamp;
 - an action call is an action, and its templates compile.
 
 Whether a scene, a select or an action exists in Home Assistant is not checked when the tables load: that can change
