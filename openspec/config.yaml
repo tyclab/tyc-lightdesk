@@ -1,0 +1,16 @@
+schema: spec-driven
+
+context: |
+  tyc-lightdesk is a Home Assistant integration, domain tyc_lightdesk. Inside Home Assistant a home's rules hand
+  it wishes; it decides per lamp which wish wins, sends it and says what it did. It knows no home: a home's rooms,
+  lamps, slots, sources and looks are that home's tables, a folder of YAML files the README documents.
+  The requirement files name only the example home of the tests, never a real home's rooms, lamps, people,
+  hosts or entities.
+  Plain words, short sentences. No secret values, device ids, MACs or addresses.
+  Run the CLI from the repository root: `openspec validate --all --strict`.
+
+rules:
+  specs:
+    - Every requirement ends with a line "Met by:" that names who meets it, among them a home's rules, a person at home, whoever writes a home's tables, and whoever changes the engine.
+    - Every scenario ends with a line "Proof:" that names a test module under tests/, run by the pipeline's `tests` job, or a live check.
+    - A requirement file says what is; it names no task or change folder, since it outlives them.

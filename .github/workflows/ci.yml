@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  HA_IMAGE: ghcr.io/home-assistant/home-assistant:2026.12.2
+  RUFF: ruff@0.17.7
+  OPENSPEC: "@fission-ai/openspec@2.4.1"
+  OPENSPEC_TELEMETRY: "0"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uvx "$RUFF" check .
+      - run: uvx "$RUFF" format --check .
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npx --yes "$OPENSPEC" validate --all --strict
+
+  # The tests run inside Home Assistant's own image, offline, so they meet the exact Home Assistant and Python that
+  # a home runs.
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo
+          --entrypoint python "$HA_IMAGE" -m unittest discover -s tests -v
