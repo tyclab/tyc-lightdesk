@@ -1,12 +1,13 @@
 # The slots, highest first: on a lamp, a wish of a higher slot wins.
 slots: [alarm, away, stream, hand, rule]
 
-# Who may wish, and in which slots.
+# Who may wish, and in which slots. A source's looks under over_stream win on a lamp a stream holds; a stream's
+# source names under beside the technologies whose lamps, while it runs on them, let a look that goes out whole pass.
 sources:
   smoke_alarm: {slots: [alarm]}
   away_mode: {slots: [away]}
-  show_player: {slots: [stream]}
+  show_player: {slots: [stream], beside: [hue]}
   wall_dimmer: {slots: [hand]}
-  library_remote: {slots: [hand]}
+  library_remote: {slots: [hand], over_stream: ["off"]} # a hand's off writes over a stream
   stairs_motion: {slots: [rule]}
   dusk_rule: {slots: [rule]}

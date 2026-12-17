@@ -263,6 +263,14 @@ Met by: a home's rules.
 - **THEN** no recall goes out, and the library's holder says that the scene waits for the reading lamp
 - Proof: `tests/test_wishes.py`.
 
+#### Scenario: A room scene beside a running stream
+
+- **WHEN** a stream that the tables name for its bridge's lamps runs on the library's shelf, and a rule wishes the
+  library's dusk scene
+- **THEN** the scene is recalled, also by a wall dimmer's recall, and the shelf stays the stream's; before the stream
+  runs, the scene waits
+- Proof: `tests/test_streams.py`.
+
 ### Requirement: A run checks before every send that its wish still wins
 
 A run that sends more than once (a chase's beat, a loop over boards, a delayed write) SHALL check before each send
@@ -366,6 +374,18 @@ Met by: a home's rules; a person at home.
 - **THEN** each of its lamps gets its winning wish of that moment once, and no saved picture is restored
 - Proof: `tests/test_streams.py`.
 
+#### Scenario: A new arm over another area
+
+- **WHEN** the player arms again over another area before it answered for the arm before
+- **THEN** the lamps of both areas stay reserved until an answer for the new arm says how it went
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A hand's off over a stream
+
+- **WHEN** the tables let the library remote's off write over a stream and the remote switches the library off
+- **THEN** the shelf goes off with the library, and a rule's look over the library leaves the shelf to the stream
+- Proof: `tests/test_streams.py`, `tests/test_holds.py`.
+
 ### Requirement: A reservation can give darkened lamps back
 
 A reservation MAY ask that the lamps outside it that it darkens show again at its release what they showed before.
@@ -377,6 +397,31 @@ Met by: a person at home.
 
 - **WHEN** the show is armed with the picture kept while the stairs are lit, the scenes reload, and it is disarmed
 - **THEN** the stairs go dark at the arm and show at the disarm what they showed before
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A wish wins on a darkened lamp meanwhile
+
+- **WHEN** the stairs are darkened with their picture kept and a rule wishes them lit before the disarm
+- **THEN** the stairs get the rule's look at the disarm, not the picture
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A lamp a higher slot holds
+
+- **WHEN** the alarm holds the stairs while a show that darkens them with their picture kept arms and stops
+- **THEN** the stairs get nothing from the show, at the arm or at the disarm
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A scene and the pictures at the disarm
+
+- **WHEN** the library's dusk scene wins on the library, and a show over the shelf that darkens the library with its
+  picture kept stops
+- **THEN** the scene goes out again for the shelf, and the pictures of the darkened lamps come after it
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A picture refused
+
+- **WHEN** the stairs refuse their picture at the disarm
+- **THEN** they get the look that wins on them, and do not stay dark
 - Proof: `tests/test_streams.py`.
 
 ### Requirement: A hand is a row of the control table

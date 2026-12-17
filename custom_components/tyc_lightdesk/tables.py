@@ -94,12 +94,17 @@ class Tables:
     sources: dict[str, tuple[str, ...]]
     """The slots each source may wish in."""
     regardless: dict[str, tuple[str, ...]]
-    """Per source, the commands that act on a lamp whatever slot holds it."""
+    """Per source, the commands that act on a lamp whatever slot holds it, a stream's included."""
     looks: dict[str, Look]
     steps: dict[str, Step] = field(default_factory=dict)
     uptimes: dict[str, str] = field(default_factory=dict)
     """Per address, a sensor of its lamps' uptime in seconds: when it falls, the lamps rebooted."""
     controls: dict[str, Control] = field(default_factory=dict)
+    over_stream: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Per source, the looks whose wishes win on a lamp a stream holds."""
+    beside: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Per source, the technologies whose lamps, while the source's stream runs on them, let a look that goes out
+    whole pass beside them: the device ignores the look's call there."""
 
     def lamps(self, address: str) -> tuple[str, ...] | None:
         """The lamps of a room or a set; None for anything else."""
@@ -191,6 +196,8 @@ SOURCE = vol.Schema(
     {
         vol.Required("slots"): vol.All(cv.ensure_list, vol.Length(min=1), [_name]),
         vol.Optional("regardless", default=[]): vol.All(cv.ensure_list, [vol.In(ACTIONS)]),
+        vol.Optional("over_stream", default=[]): vol.All(cv.ensure_list, [_name]),
+        vol.Optional("beside", default=[]): vol.All(cv.ensure_list, [_name]),
     }
 )
 VALUES = vol.All(
@@ -369,6 +376,8 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     source_rows = entries("sources", SOURCE)
     sources = {name: tuple(row["slots"]) for name, row in source_rows.items()}
     regardless = {name: tuple(row["regardless"]) for name, row in source_rows.items() if row["regardless"]}
+    over_stream = {name: tuple(row["over_stream"]) for name, row in source_rows.items() if row["over_stream"]}
+    beside = {name: tuple(row["beside"]) for name, row in source_rows.items() if row["beside"]}
     looks = entries("looks", LOOK)
     steps = {name: Step(name=name, **step) for name, step in entries("steps", STEP).items()}
     uptimes = entries("uptimes", UPTIME)
@@ -422,6 +431,8 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         looks={},
         steps=steps,
         uptimes=uptimes,
+        over_stream=over_stream,
+        beside=beside,
     )
     for address in uptimes:
         if reason := tables.no_address(address):
@@ -454,6 +465,10 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             dynamic=look.get("dynamic"),
             transition=look.get("transition"),
         )
+    for name, names in over_stream.items():
+        for look in names:
+            if look not in looks:
+                reasons.append(f"{found['sources'][name][0]}: sources.{name}.over_stream: {look} is no look")
     presses: dict[tuple[str, str], str] = {}
     for name, row in controls.items():
         where = f"{found['controls'][name][0]}: controls.{name}"

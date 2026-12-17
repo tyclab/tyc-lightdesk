@@ -53,13 +53,14 @@ sets:
 # The slots, highest first. On a lamp, a wish of a higher slot wins.
 slots: [alarm, away, stream, hand, rule]
 
-# Who may wish, and in which slots.
+# Who may wish, and in which slots. A source's looks under over_stream win on a lamp a stream holds; a stream's
+# source names under beside the technologies whose lamps, while it runs on them, let a look that goes out whole pass.
 sources:
   smoke_alarm: {slots: [alarm]}
   away_mode: {slots: [away]}
-  show_player: {slots: [stream]}
+  show_player: {slots: [stream], beside: [hue]}
   wall_dimmer: {slots: [hand]}
-  library_remote: {slots: [hand]}
+  library_remote: {slots: [hand], over_stream: ["off"]} # a hand's off writes over a stream
   stairs_motion: {slots: [rule]}
   dusk_rule: {slots: [rule]}
 
@@ -154,8 +155,10 @@ its wish names. More fields, all optional:
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
 
 A source row names the `slots` the source may wish in and, optionally, under `regardless`, the commands of the
-source that act on a lamp whatever slot holds it (`step`, `toggle`, `recall`, `signal`); see
-[Commands](#commands).
+source that act on a lamp whatever slot holds it (`step`, `toggle`, `recall`, `signal`), a stream's included; see
+[Commands](#commands). Under `over_stream` it names the looks of its wishes that win on a lamp a stream holds, and a
+stream's source names under `beside` the technologies whose lamps let a look that goes out whole pass while its
+stream runs on them; see [Streams](#streams).
 
 A step row names its `amount`: a brightness of 1 to 255 or a percent of full brightness, either for every lamp or
 per technology, the integration that provides the lamp (`hue`, `wled`, ...), with `default` for the rest. A step down
@@ -183,7 +186,8 @@ and the last good tables stay. Among the checks:
 - no key stands twice in one mapping of a file;
 - every section is one of the eight, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
-- every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands;
+- every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands, its
+  `over_stream` looks and its `beside` technologies by their names;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
 - an action call names its action under `action`, not by a template, and its templates compile;
@@ -337,6 +341,55 @@ reads nobody, the end is `clear` from then; when it reads someone again, the end
 unavailable, changes nothing. At a start, a hold whose end passed is over, and every other hold reads the room:
 someone, and it has no end; nobody, and a hold whose end is to come keeps it, while a hold without an end ends `clear`
 after the start.
+
+## Streams
+
+A stream drives its lamps itself, frame by frame. Its player reserves them before its first frame, for one session
+and one arm, and gets the reservation's id back, with the lamps a higher slot holds:
+
+```yaml
+action: tyc_lightdesk.reserve
+data:
+  source: show_player
+  session: "2041"
+  arm: "7"
+  address: show_area
+  darken: library # optional: the lamps outside the stream that go dark meanwhile
+  keep: true # optional: what the darkened lamps show now is given back at the release
+response_variable: reserved # result: reserved, id, and waits: the lamps a higher slot holds, and by whom
+```
+
+The reservation holds its lamps in its source's highest slot, as a wish does, and the engine sends them nothing: no
+automatic send and no command, unless the source's row names the command under `regardless`. The lamps it darkens get an
+off and stay reserved. A wish of a look that the source's row names under `over_stream` wins on them all the same, and a
+recall of such a look, a press's included, reaches them too. A new arm of the same source replaces the reservation of
+the arm before; the lamps of that arm stay reserved until an answer for the new arm settles it. The reservation is
+stored and kept over a restart, and over a reload whose tables still take its source and its addresses.
+
+The player's answers for that session and arm come with `tyc_lightdesk.released`:
+
+```yaml
+action: tyc_lightdesk.released
+data:
+  source: show_player
+  session: "2041"
+  arm: "7"
+  armed: false # the stream stopped
+```
+
+- `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
+  may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
+  reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
+  on it at the reserve wins again. Where that wish's look goes out whole to other lamps, the picture follows it; a
+  picture the lamp refuses gives way to that look. `restore: false` declines the pictures.
+- `armed: true`: the stream runs; the lamps of the arm before come back.
+- No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
+  for each wish which lamps wait for the stream and why.
+- An answer for another session or arm than the reservation's changes nothing, also one that arrives late.
+
+A look that goes out whole waits while a stream holds one of its lamps. While a stream runs, its lamps of a
+technology its row names under `beside` (the integration that provides the lamp) do not hold such a look back: the
+device ignores the look there, so the look goes out to its other lamps. The same holds for a command's recall.
 
 ## Requirements and tests
 

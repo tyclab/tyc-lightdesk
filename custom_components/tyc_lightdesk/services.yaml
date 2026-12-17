@@ -152,3 +152,77 @@ press:
       required: true
       selector:
         text:
+reserve:
+  name: Reserve for a stream
+  description: >-
+    Reserves a stream's lamps for one session and one arm of its player, before its first frame: the engine sends
+    them nothing until the player answers for that session and arm that the stream stopped. Answers "reserved" with
+    the reservation's id, and the lamps a higher slot holds. A new arm of the same source replaces the arm before,
+    whose lamps stay reserved until an answer settles the new arm.
+  fields:
+    source:
+      name: Source
+      description: The stream's source; the reservation takes its highest slot.
+      required: true
+      selector:
+        text:
+    session:
+      name: Session
+      required: true
+      selector:
+        text:
+    arm:
+      name: Arm
+      required: true
+      selector:
+        text:
+    address:
+      name: Address
+      description: The room or set the stream drives.
+      required: true
+      selector:
+        text:
+    darken:
+      name: Darken
+      description: A room or set whose lamps outside the stream get an off and stay reserved.
+      selector:
+        text:
+    keep:
+      name: Keep the picture
+      description: Keep what the darkened lamps show now, in the engine's store, to give it back at the release.
+      default: false
+      selector:
+        boolean:
+released:
+  name: Stream answer
+  description: >-
+    What a stream's player answered for a session and an arm. Armed false: the stream stopped, and each of its lamps
+    gets the look that wins on it then, once. Armed true: the stream runs. No armed state, or one that is not true
+    or false: unknown, and the lamps stay reserved. An answer for another session or arm changes nothing.
+  fields:
+    source:
+      name: Source
+      required: true
+      selector:
+        text:
+    session:
+      name: Session
+      required: true
+      selector:
+        text:
+    arm:
+      name: Arm
+      required: true
+      selector:
+        text:
+    armed:
+      name: Armed
+      description: The player's armed state as it answered.
+      selector:
+        boolean:
+    restore:
+      name: Give the picture back
+      description: Where the reservation kept the darkened lamps' picture, give it back at the release.
+      default: true
+      selector:
+        boolean:

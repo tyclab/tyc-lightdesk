@@ -55,6 +55,26 @@ COMMAND_SCHEMA = vol.Schema(
 )
 RELEASE_SCHEMA = vol.Schema({vol.Required("id"): cv.string})
 PRESS_SCHEMA = vol.Schema({vol.Required("control"): cv.string})
+RESERVE_SCHEMA = vol.Schema(
+    {
+        vol.Required("source"): cv.string,
+        vol.Required("session"): cv.string,
+        vol.Required("arm"): cv.string,
+        vol.Required("address"): cv.string,
+        vol.Optional("darken"): cv.string,
+        vol.Optional("keep", default=False): cv.boolean,
+    }
+)
+RELEASED_SCHEMA = vol.Schema(
+    {
+        vol.Required("source"): cv.string,
+        vol.Required("session"): cv.string,
+        vol.Required("arm"): cv.string,
+        # The player's armed state as it answered: only true or false counts; anything else is unknown.
+        vol.Optional("armed"): object,
+        vol.Optional("restore", default=True): cv.boolean,
+    }
+)
 DATA: HassKey[Lightdesk] = HassKey(DOMAIN)
 
 
@@ -131,9 +151,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(f"Press refused: {err}") from err
         return {"result": "pressed"}
 
+    async def reserve(call: ServiceCall) -> ServiceResponse:
+        try:
+            return await desk.async_reserve(**call.data)
+        except Refused as err:
+            raise ServiceValidationError(f"Reservation refused: {err}") from err
+
+    async def released(call: ServiceCall) -> ServiceResponse:
+        return await desk.async_released(**call.data)
+
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "release", release, RELEASE_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "command", command, COMMAND_SCHEMA, SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "press", press, PRESS_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "reserve", reserve, RESERVE_SCHEMA, SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, "released", released, RELEASED_SCHEMA, SupportsResponse.OPTIONAL)
     return True
