@@ -69,6 +69,8 @@ class Tables:
     """Highest first."""
     sources: dict[str, tuple[str, ...]]
     """The slots each source may wish in."""
+    regardless: dict[str, tuple[str, ...]]
+    """Per source, the commands that act on a lamp whatever slot holds it."""
     looks: dict[str, Look]
     steps: dict[str, Step] = field(default_factory=dict)
 
@@ -147,7 +149,14 @@ _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 ROOM = vol.Schema({vol.Required("lamps"): _LAMPS})
 SET = _LAMPS
 SLOTS = vol.All(cv.ensure_list, vol.Length(min=1), [_name])
-SOURCE = vol.Schema({vol.Required("slots"): vol.All(cv.ensure_list, vol.Length(min=1), [_name])})
+ACTIONS = ("step", "toggle", "recall", "signal")
+"""The commands."""
+SOURCE = vol.Schema(
+    {
+        vol.Required("slots"): vol.All(cv.ensure_list, vol.Length(min=1), [_name]),
+        vol.Optional("regardless", default=[]): vol.All(cv.ensure_list, [vol.In(ACTIONS)]),
+    }
+)
 VALUES = vol.All(
     vol.Schema(
         {
@@ -281,7 +290,9 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
 
     rooms = {name: tuple(room["lamps"]) for name, room in entries("rooms", ROOM).items()}
     sets = {name: tuple(lamps) for name, lamps in entries("sets", SET).items()}
-    sources = {name: tuple(source["slots"]) for name, source in entries("sources", SOURCE).items()}
+    source_rows = entries("sources", SOURCE)
+    sources = {name: tuple(row["slots"]) for name, row in source_rows.items()}
+    regardless = {name: tuple(row["regardless"]) for name, row in source_rows.items() if row["regardless"]}
     looks = entries("looks", LOOK)
     steps = {name: Step(name=name, **step) for name, step in entries("steps", STEP).items()}
     order: tuple[str, ...] = ()
@@ -324,7 +335,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             if slot not in order:
                 reasons.append(f"{found['sources'][name][0]}: sources.{name}: {slot} is no slot")
 
-    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, looks={}, steps=steps)
+    tables = Tables(rooms=rooms, sets=sets, slots=order, sources=sources, regardless=regardless, looks={}, steps=steps)
     for name, look in looks.items():
         file = found["looks"][name][0]
         kind = next((kind for kind in KINDS if kind in look), None)

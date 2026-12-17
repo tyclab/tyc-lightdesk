@@ -68,8 +68,9 @@ release:
 command:
   name: Command
   description: >-
-    Queues a step, a toggle, a recall or a signal for an address. It is checked when it leaves the queue, sent once
-    if it still applies and otherwise dropped. A command is no wish: nothing holds the lamps after it.
+    Queues a step, a toggle, a recall or a signal for an address and answers with its id. It is checked when it
+    leaves the queue, sent once if it still applies and otherwise dropped, and it acts only on lamps that no higher
+    slot than its source's holds. A command is no wish: nothing holds the lamps after it.
   fields:
     action:
       name: Action

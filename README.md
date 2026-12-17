@@ -119,6 +119,10 @@ its wish names. More fields, all optional:
   calls. This version sends a scene or a preset whole even where its table says it may be split.
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
 
+A source row names the `slots` the source may wish in and, optionally, under `regardless`, the commands of the
+source that act on a lamp whatever slot holds it (`step`, `toggle`, `recall`, `signal`); see
+[Commands](#commands).
+
 A step row names its `amount`: a brightness of 1 to 255 or a percent of full brightness, either for every lamp or
 per technology, the integration that provides the lamp (`hue`, `wled`, ...), with `default` for the rest. A step down
 reaches the lit lamps of its address; a step up reaches the lit lamps, or all of them with `up: all`. A step down
@@ -135,7 +139,7 @@ and the last good tables stay. Among the checks:
 - no key stands twice in one mapping of a file;
 - every section is one of the six, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
-- every slot stands once, and every slot a source names is a slot;
+- every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
   set a whole lamp;
 - an action call is an action, and its templates compile;
@@ -199,10 +203,17 @@ data:
   source: wall_dimmer
 ```
 
-A command waits in the same queue as the wishes' sends and is checked when it leaves it. It is dropped when it has
-waited longer than its `limit` (10 seconds unless set), when its address, look or step row is no longer in the
-tables, or, with `check: lit`, when no lamp of its address is lit then; `lit` is a step's default. A command is not
-stored: after a restart it is not sent.
+The engine answers with the command's id, `{"result": "queued", "id": ...}`, and logs what became of it under that
+id: sent, dropped with the reason, or expired.
+
+A command waits in the same queue as the wishes' sends and is checked when it leaves it. It expires when it has
+waited longer than its `limit` (10 seconds unless set). It is dropped when its address, look or step row is no
+longer in the tables, or, with `check: lit`, when no lamp of its address is lit then; `lit` is a step's default. A
+command is not stored: after a restart it is not sent.
+
+A command acts only on the lamps of its address where no wish of a slot above its source's highest slot wins; it is
+dropped when that leaves none, and a recall of a look that goes out whole is dropped when a higher slot holds part
+of it. A command that the source's row names under `regardless` acts on every lamp of its address.
 
 - `step`: each lamp's brightness changes by its row's amount for the lamp's technology.
 - `toggle`: the lit lamps of the address go off; if none is lit, all of them go on.

@@ -35,7 +35,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
 from .send import Call, async_send, calls_for
-from .tables import Tables, check, read_folder
+from .tables import ACTIONS, Tables, check, read_folder
 from .wishes import BACKGROUND, STANDING, Decision, Wish, decide, look_misfits, splittable, why_not
 
 LOGGER = logging.getLogger(__package__)
@@ -61,11 +61,10 @@ class LevelSend:
     """The wish that wins on the lamp once the kept wish has ended; the level goes out only after its look."""
 
 
-ACTIONS = ("step", "toggle", "recall", "signal")
-
-
 @dataclass(frozen=True)
 class Command:
+    id: str
+    """Named in the log with what became of the command: sent, dropped or expired."""
     action: str
     address: str
     source: str
@@ -96,6 +95,8 @@ class Lightdesk:
         self.queued: set[tuple[str, str]] = set()
         self.draining: asyncio.Task | None = None
         self.ends: dict[str, list[CALLBACK_TYPE]] = {}
+        self.dropped: list[Wish] = []
+        """Wishes dropped at the setup, whose kept levels go back once Home Assistant has started."""
 
     # The tables
 
@@ -120,11 +121,12 @@ class Lightdesk:
         tables = await self.async_load()
         lamps = {lamp for room in tables.rooms.values() for lamp in room}
         self.shown = {lamp: wish for lamp, wish in self.shown.items() if lamp in lamps}
+        dropped = []
         for wish in list(self.wishes.values()):
             if reason := why_not(tables, wish):
                 LOGGER.info("Wish %s of %s dropped by the reload: %s", wish.id, wish.source, reason)
-                self._remove(wish.id)
-        self._decide()
+                dropped.append(self._remove(wish.id))
+        self._decide(dropped)
         await self._save()
 
     # Start and store
@@ -140,6 +142,7 @@ class Lightdesk:
             reason = why_not(self.tables, wish) or ("its end passed" if wish.until and wish.until <= now else None)
             if reason:
                 LOGGER.info("Wish %s of %s dropped at the start: %s", wish.id, wish.source, reason)
+                self.dropped.append(wish)
                 continue
             self.wishes[wish.id] = wish
         self.decision = decide(self.tables, self.wishes.values())
@@ -150,7 +153,8 @@ class Lightdesk:
         for wish in list(self.wishes.values()):
             if wish.id in self.wishes:
                 self._watch_end(wish)
-        self._decide()
+        self._decide(self.dropped)
+        self.dropped = []
         await self._save()
 
     def _data(self) -> dict[str, Any]:
@@ -301,6 +305,8 @@ class Lightdesk:
             self.queued.update((wish_id, lamp) for lamp in due)
         for wish in ended or ():
             for lamp, level in wish.kept.items():
+                if self.shown.get(lamp) != wish.id:
+                    continue  # another look went out over it: the level belongs to that look now
                 after = self.decision.winners.get(lamp)
                 if after is None or self.tables.looks[self.wishes[after].look].kind != "values":
                     self.queue.append(LevelSend(lamp, level, after))
@@ -377,11 +383,12 @@ class Lightdesk:
         look: str | None = None,
         blinks: int = 3,
         period: float = 1.0,
-    ) -> None:
-        """Queue a command, or refuse it with the reason."""
+    ) -> str:
+        """Queue a command and answer with its id, or refuse it with the reason."""
         if reason := self._command_misfits(action, address, source, step, direction, look):
             raise Refused(reason)
         command = Command(
+            id=ulid_now(),
             action=action,
             address=address,
             source=source,
@@ -395,6 +402,7 @@ class Lightdesk:
         )
         self.queue.append(command)
         self._kick()
+        return command.id
 
     def _command_misfits(
         self, action: str, address: str, source: str, step: str | None, direction: str | None, look: str | None
@@ -416,20 +424,30 @@ class Lightdesk:
         return None
 
     async def _run(self, command: Command) -> None:
-        """A command leaves the queue: sent once if it still applies, otherwise dropped."""
-        why = None
-        lamps = self.tables.lamps(command.address)
+        """A command leaves the queue: sent once if it still applies, otherwise dropped, or expired past its limit."""
+        what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
-            why = "its time limit passed"
-        elif reason := self._command_misfits(
+            LOGGER.info("%s expired: its time limit passed", what)
+            return
+        why = None
+        lamps = ()
+        if reason := self._command_misfits(
             command.action, command.address, command.source, command.step, command.direction, command.look
         ):
             why = reason
-        elif command.check == "lit" and not self._lit(lamps):
-            why = f"no lamp of {command.address} is lit"
+        else:
+            every = self.tables.lamps(command.address)
+            lamps = self._below(command, every)
+            if not lamps:
+                why = f"a higher slot holds every lamp of {command.address}"
+            elif command.action == "recall" and lamps != every and not splittable(self.tables.looks[command.look]):
+                why = f"look {command.look} goes out whole and a higher slot holds part of {command.address}"
+            elif command.check == "lit" and not self._lit(lamps):
+                why = f"no lamp of {command.address} is lit"
         if why:
-            LOGGER.info("%s for %s from %s dropped: %s", command.action, command.address, command.source, why)
+            LOGGER.info("%s dropped: %s", what, why)
             return
+        LOGGER.info("%s sent", what)
         if command.action == "signal":
             await self._signal(command, lamps)
             return
@@ -445,6 +463,15 @@ class Lightdesk:
         else:
             calls = calls_for(self.hass, self.tables.looks[command.look], lamps)
         await async_send(self.hass, calls)
+
+    def _below(self, command: Command, lamps: tuple[str, ...]) -> tuple[str, ...]:
+        """The lamps a command acts on: those where no wish of a slot above its source's highest slot wins, unless
+        the source's row names the command as one that acts regardless of rank."""
+        if command.action in self.tables.regardless.get(command.source, ()):
+            return lamps
+        rank = {slot: index for index, slot in enumerate(self.tables.slots)}
+        own = min(rank[slot] for slot in self.tables.sources[command.source])
+        return tuple(lamp for lamp in lamps if (winner := self.winner(lamp)) is None or rank[winner.slot] >= own)
 
     def _lit(self, lamps: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(lamp for lamp in lamps if (state := self.hass.states.get(lamp)) and state.state == "on")

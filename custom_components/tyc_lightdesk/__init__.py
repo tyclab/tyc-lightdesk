@@ -118,10 +118,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def command(call: ServiceCall) -> ServiceResponse:
         try:
-            await desk.async_command(**call.data)
+            command_id = await desk.async_command(**call.data)
         except Refused as err:
             raise ServiceValidationError(f"Command refused: {err}") from err
-        return {"result": "queued"}
+        return {"result": "queued", "id": command_id}
 
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)

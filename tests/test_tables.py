@@ -214,6 +214,11 @@ MISTAKES = {
         "rooms: [unclosed\n",
         "more.yaml: while parsing",
     ),
+    "a command of a source that is no command": (
+        "more.yaml",
+        "sources:\n  doorbell: {slots: [hand], regardless: [ring]}\n",
+        "more.yaml: sources.doorbell.regardless.0: value must be one of ['recall', 'signal', 'step', 'toggle']",
+    ),
     "a list as a key": (
         "more.yaml",
         "rooms:\n  ? [a, b]\n  : [light.cellar]\n",

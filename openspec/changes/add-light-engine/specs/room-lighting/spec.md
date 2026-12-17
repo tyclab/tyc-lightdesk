@@ -185,11 +185,25 @@ Met by: a home's rules; a person at home.
 - **THEN** the lamp blinks and then shows the room's look again, and no hold starts
 - Proof: `tests/test_commands.py`.
 
+### Requirement: A command keeps to its source's rank and has an id
+
+A command SHALL act only on lamps where no wish of a slot above its source's wins, unless the home's tables name it
+as one that acts regardless of rank. Each command SHALL have an id, and what became of it SHALL be named by that id.
+
+Met by: a person at home; a home's rules.
+
+#### Scenario: A wall dimmer's toggle beside the alarm
+
+- **WHEN** the alarm holds the reading lamp red and the wall dimmer toggles the library
+- **THEN** the library's other lamps switch, and the reading lamp stays red
+- Proof: `tests/test_commands.py`.
+
 ### Requirement: A step and a kept level
 
 A brightness step SHALL change what its lamps show by the amount its row names for each technology, and never to
 off where its row says so. A wish MAY ask to keep the level: the engine SHALL store what the lamp showed and give
-it back when that wish ends.
+it back when that wish ends, also when it ends at a start or a reload, and only where that wish's look was the
+last one sent.
 
 Met by: a person at home; a home's rules.
 

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
 from harness import DOMAIN, EngineCase, put_home
@@ -19,6 +21,9 @@ TECHNOLOGY = {
     "light.stairs_upper": "zha",
     "light.stairs_lower": "zha",
 }
+
+
+WARM_LOW = {"brightness": 60, "color_temp_kelvin": 2400}
 
 
 def turn_on(lamps: list[str], **values) -> tuple[str, str, dict]:
@@ -50,32 +55,26 @@ class CommandCase(EngineCase):
         else:
             self.hass.states.async_set(lamp, "off", {})
 
-    async def command(self, settle: bool = True, /, **data) -> str:
+    async def command(self, settle: bool = True, /, **data) -> dict:
         answer = await self.call("command", **data)
         if settle:
             await self.settle()
-        return answer["result"]
+        return answer
 
 
 class StepTests(CommandCase):
     async def test_a_step_to_a_room_that_went_off(self) -> None:
+        """The knob's up reaches every lamp of a lit room, so only the check at the queue's end keeps it off."""
         for lamp in ("light.library_ceiling", "light.library_reading", "light.library_shelf"):
             self.lamp(lamp, 150)
         entered, release = self.calls.hold("light", "turn_on")
         await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         await entered.wait()
-        self.assertEqual(
-            await self.command(
-                False, action="step", step="quarter", direction="down", address="library", source="wall_dimmer"
-            ),
-            "queued",
-        )
+        await self.command(False, action="step", step="knob", direction="up", address="library", source="wall_dimmer")
         self.lamps("off")
-        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
-            release.set()
-            await self.settle()
-        self.assertEqual(len(self.calls.take()), 1)
-        self.assertIn("step for library from wall_dimmer dropped: no lamp of library is lit", logs.output[-1])
+        release.set()
+        await self.settle()
+        self.assertEqual(self.calls.take(), [turn_on(["light.stairs_upper", "light.stairs_lower"], **WARM_LOW)])
         self.assertEqual(self.hass.states.get("light.library_ceiling").state, "off")
 
     async def test_a_step_down_that_never_goes_off(self) -> None:
@@ -120,7 +119,7 @@ class StepTests(CommandCase):
         entered, release = self.calls.hold("light", "turn_on")
         await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         await entered.wait()
-        await self.command(
+        answer = await self.command(
             False,
             action="step",
             step="quarter",
@@ -129,12 +128,21 @@ class StepTests(CommandCase):
             source="wall_dimmer",
             limit=0.05,
         )
+        self.assertEqual(answer["result"], "queued")
+        self.assertRegex(answer["id"], r"^[0-9A-Z]{26}$")
         await asyncio.sleep(0.1)
         with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
             release.set()
             await self.settle()
         self.assertEqual(len(self.calls.take()), 1)
-        self.assertIn("dropped: its time limit passed", logs.output[-1])
+        self.assertIn(
+            f"Command {answer['id']} (step for library from wall_dimmer) expired: its time limit passed",
+            logs.output[-1],
+        )
+
+    async def test_each_command_has_its_own_id(self) -> None:
+        answers = [await self.command(action="toggle", address="library", source="wall_dimmer") for _ in range(3)]
+        self.assertEqual(len({answer["id"] for answer in answers}), 3)
 
 
 class ToggleRecallTests(CommandCase):
@@ -179,6 +187,57 @@ class ToggleRecallTests(CommandCase):
                 with self.assertRaises(ServiceValidationError) as refused:
                     await self.command(**data)
                 self.assertIn(reason, str(refused.exception))
+        self.assertEqual(self.calls.take(), [])
+
+
+class RankTests(CommandCase):
+    """A command acts only on lamps where no higher slot than its source's wins, unless its source's row names it."""
+
+    async def wish(self, **data) -> None:
+        await self.call("wish", **data)
+        await self.settle()
+        self.calls.take()
+
+    async def test_a_toggle_leaves_lamps_a_higher_slot_holds(self) -> None:
+        await self.wish(slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.command(action="toggle", address="library", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [turn_on(["light.library_ceiling", "light.library_shelf"])])
+        await self.command(action="toggle", address="library", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [turn_off(["light.library_ceiling", "light.library_shelf"])])
+        self.assertEqual(self.hass.states.get("light.library_reading").state, "on")
+        self.assertEqual(self.desk.winner("light.library_reading").source, "smoke_alarm")
+
+    async def test_a_toggle_where_a_higher_slot_holds_every_lamp(self) -> None:
+        await self.wish(slot="alarm", look="alarm_red", address="stairs", source="smoke_alarm")
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.command(action="toggle", address="stairs", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [])
+        self.assertIn("dropped: a higher slot holds every lamp of stairs", logs.output[-1])
+
+    async def test_a_lower_slot_does_not_keep_a_command_off(self) -> None:
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.command(action="toggle", address="library", source="wall_dimmer")
+        self.assertEqual(
+            self.calls.take(), [turn_off(["light.library_ceiling", "light.library_reading", "light.library_shelf"])]
+        )
+
+    async def test_a_whole_look_beside_a_held_lamp(self) -> None:
+        await self.wish(slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.command(action="recall", look="library_bright", address="library", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_command_the_source_row_names(self) -> None:
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        text = slots.read_text(encoding="utf-8")
+        slots.write_text(
+            text.replace("wall_dimmer: {slots: [hand]}", "wall_dimmer: {slots: [hand], regardless: [toggle]}"),
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.wish(slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.command(action="toggle", address="library", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [turn_off(["light.library_reading"])])
+        await self.command(action="recall", look="library_bright", address="library", source="wall_dimmer")
         self.assertEqual(self.calls.take(), [])
 
 
@@ -249,6 +308,50 @@ class KeptLevelTests(CommandCase):
         self.calls.take()
         await self.release(dim)
         self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=60, color_temp_kelvin=2400)])
+
+    async def test_not_over_a_higher_slots_look(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
+        await self.wish(slot="away", look="atelier_tide", address="board", source="away_mode")
+        self.calls.take()
+        await self.release(dim)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_the_level_waits_for_the_winners_look(self) -> None:
+        """The rule's look may not be sent again, so the lamp keeps the dim: its level is not given back over it."""
+        self.lamp("light.atelier_board", 200)
+        await self.wish(slot="rule", look="atelier_wave", address="board", source="dusk_rule")
+        dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
+        self.calls.take()
+        await self.release(dim)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_back_when_the_end_passed_while_home_assistant_was_down(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        until = (dt_util.utcnow() + timedelta(seconds=0.3)).isoformat()
+        await self.wish(
+            slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True, until=until
+        )
+        await self.kill_and_start()
+        await asyncio.sleep(0.4)
+        self.lamps("off")
+        self.lamp("light.atelier_board", 60)
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+
+    async def test_back_when_a_reload_drops_the_wish(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
+        self.calls.take()
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        slots.write_text(
+            slots.read_text(encoding="utf-8").replace("  wall_dimmer: {slots: [hand]}\n", ""), encoding="utf-8"
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+        self.assertEqual(self.desk.wishes, {})
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
 
     async def test_the_kept_level_survives_a_restart(self) -> None:
         self.lamp("light.atelier_board", 200)
