@@ -1,0 +1,10 @@
+# A second made-up home: the example's rooms and looks, its slots in the reverse order and sources of its own.
+slots: [rule, hand, stream, away, alarm]
+
+sources:
+  heat_alarm: {slots: [alarm]}
+  holiday_mode: {slots: [away]}
+  film_player: {slots: [stream]}
+  stair_switch: {slots: [hand]}
+  stair_sensor: {slots: [rule]}
+  night_rule: {slots: [rule]}

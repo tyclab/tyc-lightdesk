@@ -3,3 +3,59 @@ reload:
   description: >-
     Reads the tables' folder again and checks it whole. Tables that fail a check are refused with every reason, and
     the last good tables stay.
+wish:
+  name: Wish
+  description: >-
+    Hands the engine a wish: a look for an address, in a slot, from a source. Answers with the wish's id; a wish the
+    tables cannot take is refused with the reason. A newer wish of the same source in the same slot replaces it.
+  fields:
+    slot:
+      name: Slot
+      required: true
+      selector:
+        text:
+    look:
+      name: Look
+      required: true
+      selector:
+        text:
+    address:
+      name: Address
+      description: A room or a set of the tables; a single lamp is addressed by a set that holds it.
+      required: true
+      selector:
+        text:
+    source:
+      name: Source
+      required: true
+      selector:
+        text:
+    kind:
+      name: Kind
+      description: A background wish does not replace a standing wish of its own slot.
+      default: standing
+      selector:
+        select:
+          options: [standing, background]
+    until:
+      name: Until
+      description: The wish ends at this time.
+      selector:
+        datetime:
+    while:
+      name: While
+      description: >-
+        A template; the wish ends when it no longer renders true. A script or an automation renders its action's data
+        first: hand the template inside raw and endraw, or it is refused.
+      example: "{% raw %}{{ is_state('binary_sensor.stairs_occupied', 'on') }}{% endraw %}"
+      selector:
+        template:
+release:
+  name: Release
+  description: Ends a wish by its id. An id the engine does not hold answers "unknown id".
+  fields:
+    id:
+      name: Id
+      required: true
+      selector:
+        text:
