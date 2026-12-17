@@ -394,6 +394,18 @@ Met by: a person at home.
 - **THEN** no off hold starts
 - Proof: `tests/test_holds.py`.
 
+#### Scenario: A press whose bridge lights dark stairs
+
+- **WHEN** the stairs are dark, the wall dimmer's off row is pressed and its bridge lights them
+- **THEN** no off hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A press the engine could not carry out
+
+- **WHEN** the library is dark and the remote's off is refused by the lamps, or dropped by a higher slot
+- **THEN** no hold starts
+- Proof: `tests/test_holds.py`.
+
 #### Scenario: Home Assistant starts
 
 - **WHEN** Home Assistant starts and every button's event entity gets its first state
@@ -416,8 +428,9 @@ Met by: a person at home.
 ### Requirement: A hold has a stored end
 
 A hold SHALL store its end as a time: none while its room still reads someone, and the room's time after it read
-nobody. At a start a hold whose end passed SHALL be over, a hold whose end is to come SHALL keep it, and a hold
-without an end SHALL go on until the room was clear for the room's time.
+nobody. At a start a hold whose end passed SHALL be over, a hold whose room reads someone SHALL have no end, a hold
+whose end is to come SHALL keep it while its room reads nobody, and a hold without an end SHALL go on until the room
+was clear for the room's time.
 
 Met by: a home's rules.
 
@@ -431,6 +444,12 @@ Met by: a home's rules.
 
 - **WHEN** a stairs hold's end passes while Home Assistant is down
 - **THEN** after the start a walk lights the stairs at once
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: Someone came onto the stairs while Home Assistant was down
+
+- **WHEN** a stairs hold's end is to come at a start and the stairs read someone
+- **THEN** the hold has no end while they read someone
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: A restart or a reload changes no lamp

@@ -38,6 +38,10 @@ class Wish:
     """Per lamp, the brightness it had before this wish's look was first sent to it."""
     sent_to: set[str] = field(default_factory=set)
     """The lamps this wish's look was sent to."""
+    presence: str | None = None
+    """A hold's sensor of someone in its room: while it reads on, the hold has no end."""
+    clear: float | None = None
+    """A hold's seconds from its room's last reading of nobody to its end."""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +57,8 @@ class Wish:
             "keep_level": self.keep_level,
             "kept": self.kept,
             "sent_to": sorted(self.sent_to),
+            "presence": self.presence,
+            "clear": self.clear,
         }
 
     @classmethod
@@ -71,6 +77,8 @@ class Wish:
             keep_level=data.get("keep_level", False),
             kept=dict(data.get("kept", {})),
             sent_to=set(data.get("sent_to", [])),
+            presence=data.get("presence"),
+            clear=data.get("clear"),
         )
 
 

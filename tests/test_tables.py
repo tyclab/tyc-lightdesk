@@ -19,8 +19,24 @@ from harness import DOMAIN, EngineCase
 
 EXAMPLE = Path(__file__).parent / "homes" / "example"
 
+
 # Each mistake: the file it is written to (replacing the example's file of that name, or a new one), its text, and
 # a part of the reason the engine must give.
+def control(**change: str) -> str:
+    """more.yaml with one row of the control table: a second button of the stairs' dimmer, with `change`."""
+    row = {
+        "event": "event.stairs_dimmer_button_2",
+        "press": "short_release",
+        "look": '"off"',
+        "lamps": "stairs",
+        "source": "wall_dimmer",
+        "slot": "hand",
+        "by": "bridge",
+        "hold": "{presence: binary_sensor.stairs_presence, clear: 60}",
+    } | change
+    return "controls:\n  stairs_up:\n" + "".join(f"    {key}: {value}\n" for key, value in row.items())
+
+
 MISTAKES = {
     "a look names no address": (
         "looks.yaml",
@@ -229,6 +245,50 @@ MISTAKES = {
         "more.yaml",
         "uptimes:\n  stairs: binary_sensor.stairs_up\n",
         "more.yaml: uptimes.stairs:",
+    ),
+    "a control that is a sensor": (
+        "more.yaml",
+        control(event="binary_sensor.stairs_presence"),
+        "more.yaml: controls.stairs_up.event: binary_sensor.stairs_presence is no event entity: "
+        "a control is an event entity, and a sensor is never a hand",
+    ),
+    "a press in two rows": (
+        "more.yaml",
+        control(event="event.stairs_dimmer_button_1"),
+        "more.yaml: controls.stairs_up: press short_release of event.stairs_dimmer_button_1 "
+        "stands in controls.stairs_off already",
+    ),
+    "a control's row for no address": (
+        "more.yaml",
+        control(lamps="cellar"),
+        "more.yaml: controls.stairs_up: no room or set is named 'cellar'",
+    ),
+    "a control's row whose source may not use its slot": (
+        "more.yaml",
+        control(slot="rule"),
+        "more.yaml: controls.stairs_up: source wall_dimmer may not wish in slot rule",
+    ),
+    "a control's row that no one carries out": (
+        "more.yaml",
+        control(by="hand"),
+        "more.yaml: controls.stairs_up.by: value must be one of ['bridge', 'engine']",
+    ),
+    "a hold whose room is read by no binary sensor": (
+        "more.yaml",
+        control(hold="{presence: sensor.stairs_presence, clear: 60}"),
+        "more.yaml: controls.stairs_up.hold.presence: Entity ID 'sensor.stairs_presence' does not belong to domain "
+        "'binary_sensor'",
+    ),
+    "a press that YAML reads as true or false": (
+        "more.yaml",
+        control(press="off"),
+        "more.yaml: controls.stairs_up.press: False is no text: YAML reads on, off, yes and no as true or false; "
+        "quote it",
+    ),
+    "a hold whose room is clear at once": (
+        "more.yaml",
+        control(hold="{presence: binary_sensor.stairs_presence, clear: 0}"),
+        "more.yaml: controls.stairs_up.hold.clear: a room's clear time is above zero",
     ),
     "a file that is no mapping": (
         "more.yaml",

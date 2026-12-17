@@ -7,5 +7,6 @@ sources:
   away_mode: {slots: [away]}
   show_player: {slots: [stream]}
   wall_dimmer: {slots: [hand]}
+  library_remote: {slots: [hand]}
   stairs_motion: {slots: [rule]}
   dusk_rule: {slots: [rule]}

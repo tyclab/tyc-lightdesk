@@ -1,0 +1,13 @@
+# The stairs' switch of the second home, with its own source.
+controls:
+  stairs_off:
+    event: event.stairs_dimmer_button_1
+    press: short_release
+    look: "off"
+    lamps: stairs
+    source: stair_switch
+    slot: hand
+    by: bridge
+    hold:
+      presence: binary_sensor.stairs_presence
+      clear: {minutes: 10}
