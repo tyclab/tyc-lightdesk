@@ -4,10 +4,10 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Status: under construction. This version loads and checks its tables, takes wishes and commands, sends each lamp's
-winner through one queue per bridge or board, reading each send's answer, holds lamps a hand switched, hands lamps
-to a stream and back, says per room what it decided and sent, and keeps a room in shadow. What the engine shall do
-is written in [`openspec/changes/add-light-engine/`](openspec/changes/add-light-engine/).
+Release `0.1.0`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
+one queue per bridge or board, reading each send's answer, holds lamps a hand switched, hands lamps to a stream and
+back, says per room what it decided and sent, and keeps a room in shadow. What the engine does is written in
+[`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
 
 ## Install
 
