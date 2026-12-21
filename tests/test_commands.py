@@ -1,10 +1,12 @@
-"""Commands: step, toggle, recall and signal, checked when they leave the queue and sent once; the kept level."""
+"""Commands: step, toggle, recall and signal, checked when they leave the queue and sent once; the kept level; a step
+by the caller's amount and a room's group."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
 
+import probatio
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
@@ -12,6 +14,10 @@ from custom_components.tyc_lightdesk import DATA
 from harness import DOMAIN, EngineCase, put_home
 
 ATELIER = ["light.atelier_bench", "light.atelier_board"]
+LIBRARY = ["light.library_ceiling", "light.library_reading", "light.library_shelf"]
+STAIRS = ["light.stairs_upper", "light.stairs_lower"]
+GROUP = "light.library"
+"""The library's bridge room over its three lamps: the library's group in the example home."""
 
 
 def turn_on(lamps: list[str], **values) -> tuple[str, str, dict]:
@@ -20,6 +26,10 @@ def turn_on(lamps: list[str], **values) -> tuple[str, str, dict]:
 
 def turn_off(lamps: list[str]) -> tuple[str, str, dict]:
     return ("light", "turn_off", {"entity_id": lamps})
+
+
+def toggle(lights: list[str]) -> tuple[str, str, dict]:
+    return ("light", "toggle", {"entity_id": lights})
 
 
 class CommandCase(EngineCase):
@@ -163,6 +173,7 @@ class ToggleRecallTests(CommandCase):
             ),
             "an unknown step": ({"action": "step", "step": "half", "direction": "up"}, "'half' is no step"),
             "a step without direction": ({"action": "step", "step": "quarter"}, "a step goes up or down"),
+            "an amount on a toggle": ({"action": "toggle", "amount": 3}, "only a step takes an amount"),
             "a recall without look": ({"action": "recall"}, "a recall names its look"),
             "a recall of part of a whole look": (
                 {"action": "recall", "look": "library_dusk", "address": "reading_corner"},
@@ -638,3 +649,202 @@ class KeptLevelTests(CommandCase):
         self.assertEqual(self.hass.states.get("light.library_ceiling").attributes["brightness"], 150)
         self.assertEqual(self.hass.states.get("light.library_shelf").attributes["brightness"], 150)
         self.assertEqual(self.hass.states.get("light.library_reading").attributes["brightness"], 255)
+
+
+class GroupCase(CommandCase):
+    """The library and its group, light.library, which its bridge reports with the library's lamps as members."""
+
+    def room(self, *levels: int | None, members: list[str] = LIBRARY) -> None:
+        """The library's lamps at these levels, None for off, and its group as the bridge reports it."""
+        for lamp, level in zip(LIBRARY, levels, strict=True):
+            self.lamp(lamp, level)
+        lit = [level for level in levels if level]
+        level = {"brightness": round(sum(lit) / len(lit))} if lit else {}
+        self.hass.states.async_set(GROUP, "on" if lit else "off", {"entity_id": members, **level})
+
+    def states(self) -> list[str]:
+        return [self.hass.states.get(lamp).state for lamp in LIBRARY]
+
+    async def change_library(self, extra: str) -> None:
+        """The library's row with more fields, reloaded."""
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        line = "    group: light.library # the bridge's room over these lamps\n"
+        rooms.write_text(rooms.read_text(encoding="utf-8").replace(line, line + extra), encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+
+    async def hand_off(self) -> None:
+        await self.change_library(
+            '    hand_off:\n      slot: hand\n      source: wall_dimmer\n      look: "off"\n'
+            "      presence: binary_sensor.library_presence\n      clear: 60\n"
+        )
+
+
+class RelativeStepTests(GroupCase):
+    """A knob that knows how far it was turned hands the turn as the step's amount: Home Assistant works each level
+    out from what the light shows."""
+
+    async def step(self, direction: str, address: str = "library", step: str = "knob", amount: int = 3) -> None:
+        await self.command(
+            action="step", step=step, direction=direction, amount=amount, address=address, source="wall_dimmer"
+        )
+
+    async def test_a_turn_up_and_down_goes_to_the_whole_room_in_one_call(self) -> None:
+        self.room(150, 150, 150)
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [turn_on([GROUP], brightness_step_pct=3)])
+        await self.step("down")
+        self.assertEqual(self.calls.take(), [turn_on([GROUP], brightness_step_pct=-3)])
+
+    async def test_a_turn_down_in_a_partly_lit_room_reaches_only_its_lit_lamps(self) -> None:
+        """A step of the group would give the dark lamps the group's level: a step down goes to the lit ones."""
+        self.room(150, None, None)
+        await self.step("down")
+        self.assertEqual(self.calls.take(), [turn_on(["light.library_ceiling"], brightness_step_pct=-3)])
+        self.assertEqual(self.states(), ["on", "off", "off"])
+        # The knob's row reaches every lamp on the way up; the quarter's only the lit ones.
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [turn_on([GROUP], brightness_step_pct=3)])
+        self.room(150, None, None)
+        await self.step("up", step="quarter")
+        self.assertEqual(self.calls.take(), [turn_on(["light.library_ceiling"], brightness_step_pct=3)])
+
+    async def test_a_room_without_a_group_by_name(self) -> None:
+        for lamp in STAIRS:
+            self.lamp(lamp, 100)
+        await self.step("down", address="stairs")
+        self.assertEqual(self.calls.take(), [turn_on(STAIRS, brightness_step_pct=-3)])
+
+    async def test_a_group_that_holds_other_lamps_or_does_not_answer(self) -> None:
+        self.room(150, 150, 150, members=LIBRARY[:2])
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [turn_on(LIBRARY, brightness_step_pct=3)])
+        self.room(150, 150, 150)
+        self.hass.states.async_set(GROUP, "unavailable", {"entity_id": LIBRARY})
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [turn_on(LIBRARY, brightness_step_pct=3)])
+
+    async def test_a_turn_beside_the_alarm(self) -> None:
+        self.room(150, 150, 150)
+        await self.call("wish", slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.settle()
+        self.calls.take()
+        await self.step("down")
+        self.assertEqual(
+            self.calls.take(), [turn_on(["light.library_ceiling", "light.library_shelf"], brightness_step_pct=-3)]
+        )
+        self.assertEqual(self.hass.states.get("light.library_reading").attributes["brightness"], 255)
+
+    async def test_a_turn_supersedes_a_pending_restore(self) -> None:
+        self.lamp("light.atelier_board", 200)
+        dim = await self.call(
+            "wish", slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True
+        )
+        await self.settle()
+        await self.call("release", id=dim["id"])
+        await self.settle()
+        self.assertEqual(self.desk.levels["light.atelier_board"].level, 200)
+        self.calls.take()
+        await self.step("up", address="board", amount=10)
+        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness_step_pct=10)])
+        self.assertNotIn("light.atelier_board", self.desk.levels)
+        await self.call("wish", slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(),
+            [("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"})],
+        )
+
+    async def test_a_turn_down_to_nothing_is_the_engines_off(self) -> None:
+        """Home Assistant switches off a light the step leaves without brightness: in a room with a hand_off that
+        off is the engine's, as a step's off is, and starts no hold."""
+        await self.hand_off()
+        self.room(3, None, None)
+        await self.step("down")
+        self.assertEqual(self.calls.take(), [turn_on(["light.library_ceiling"], brightness_step_pct=-3)])
+        self.room(3, 3, 3)
+        await self.step("down")
+        self.assertEqual(self.calls.take(), [turn_on([GROUP], brightness_step_pct=-3)])
+        self.assertEqual(self.states(), ["off", "off", "off"])
+        self.assertEqual(self.desk.wishes, {})
+
+    async def test_a_turn_down_that_leaves_light_is_no_off(self) -> None:
+        """An app's off right after it is a hand's: the room's hand_off holds it."""
+        await self.hand_off()
+        self.room(150, 150, 150)
+        await self.step("down")
+        self.calls.take()
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "off", {})
+        await self.settle()
+        self.assertEqual([wish.source for wish in self.desk.wishes.values()], ["wall_dimmer"])
+
+    async def test_a_turn_of_the_group_supersedes_the_restores_of_its_lamps(self) -> None:
+        self.room(200, 200, 200)
+        dim = await self.call(
+            "wish", slot="hand", look="warm_low", address="library", source="wall_dimmer", keep_level=True
+        )
+        await self.settle()
+        await self.call("release", id=dim["id"])
+        await self.settle()
+        self.assertEqual({lamp: self.desk.levels[lamp].level for lamp in LIBRARY}, dict.fromkeys(LIBRARY, 200))
+        self.room(60, 60, 60)
+        self.calls.take()
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [turn_on([GROUP], brightness_step_pct=3)])
+        self.assertEqual([lamp for lamp in LIBRARY if lamp in self.desk.levels], [])
+
+    async def test_a_turn_of_a_room_in_shadow_is_recorded(self) -> None:
+        await self.change_library("    shadow: true\n")
+        self.room(150, 150, 150)
+        await self.step("up")
+        self.assertEqual(self.calls.take(), [])
+        record = (await self.call("record", room="library"))["record"]
+        self.assertEqual(
+            [entry["calls"] for entry in record if entry["kind"] == "shadow"], [["light.turn_on light.library"]]
+        )
+
+    async def test_an_amount_out_of_range(self) -> None:
+        self.room(150, 150, 150)
+        for amount in (0, 101):
+            with self.subTest(amount), self.assertRaises(probatio.Invalid):
+                await self.step("up", amount=amount)
+        self.assertEqual(self.calls.take(), [])
+
+
+class GroupToggleTests(GroupCase):
+    """A toggle that reaches the whole room is Home Assistant's toggle of its group."""
+
+    async def toggle(self) -> None:
+        await self.command(action="toggle", address="library", source="wall_dimmer")
+
+    async def test_a_toggle_of_the_whole_room(self) -> None:
+        self.room(None, 80, None)
+        await self.toggle()
+        self.assertEqual(self.calls.take(), [toggle([GROUP])])
+        self.assertEqual(self.states(), ["off", "off", "off"])
+        await self.toggle()
+        self.assertEqual(self.calls.take(), [toggle([GROUP])])
+        self.assertEqual(self.states(), ["on", "on", "on"])
+
+    async def test_a_toggle_beside_the_alarm_goes_by_name(self) -> None:
+        self.room(None, None, None)
+        await self.call("wish", slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.settle()
+        self.calls.take()
+        await self.toggle()
+        self.assertEqual(self.calls.take(), [turn_on(["light.library_ceiling", "light.library_shelf"])])
+
+    async def test_a_toggle_where_the_group_does_not_answer(self) -> None:
+        self.room(None, 80, None)
+        self.hass.states.async_set(GROUP, "unavailable", {"entity_id": LIBRARY})
+        await self.toggle()
+        self.assertEqual(self.calls.take(), [turn_off(["light.library_reading"])])
+
+    async def test_a_toggle_off_is_the_engines_off(self) -> None:
+        await self.hand_off()
+        self.room(150, 80, None)
+        await self.toggle()
+        self.assertEqual(self.calls.take(), [toggle([GROUP])])
+        self.assertEqual(self.states(), ["off", "off", "off"])
+        self.assertEqual(self.desk.wishes, {})

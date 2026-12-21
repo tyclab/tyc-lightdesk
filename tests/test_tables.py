@@ -136,6 +136,22 @@ MISTAKES = {
         "        data: {body: '{{ states( }}'}\n",
         "looks.wave.actions.0.data",
     ),
+    "a group that is a lamp": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [light.porch]\n    group: light.stairs_upper\n",
+        "more.yaml: rooms.porch.group: light.stairs_upper is a lamp of rooms.stairs; a group holds a room's lamps",
+    ),
+    "a group of two rooms": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [light.porch]\n    group: light.library\n",
+        # The files are read in name order: more.yaml's porch names it first.
+        "rooms.yaml: rooms.library.group: light.library is the group of rooms.porch already",
+    ),
+    "a group that is no light": (
+        "more.yaml",
+        "rooms:\n  porch:\n    lamps: [light.porch]\n    group: scene.porch\n",
+        "more.yaml: rooms.porch.group:",
+    ),
     "a lamp in two rooms": (
         "more.yaml",
         "rooms:\n  porch:\n    lamps: [light.stairs_upper]\n",
@@ -386,6 +402,7 @@ class ExampleHomeTests(TablesCase):
         tables = self.hass.data[DATA].tables
         self.assertEqual(set(tables.rooms), {"library", "atelier", "stairs"})
         self.assertEqual(tables.rooms["atelier"], ("light.atelier_board", "light.atelier_bench"))
+        self.assertEqual(tables.groups, {"library": "light.library"})
         self.assertEqual(tables.slots, ("alarm", "away", "stream", "hand", "rule"))
         self.assertEqual(tables.sources["wall_dimmer"], ("hand",))
         self.assertEqual(

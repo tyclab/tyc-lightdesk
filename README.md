@@ -4,8 +4,9 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.2.1`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
-one queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
+Release `0.2.1`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
+queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
 and back, says per room what it decided and sent, and keeps a room in shadow with observed outside service calls. What
 the engine does is written in [`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
@@ -40,6 +41,7 @@ The example below is the made-up home of the tests.
 rooms:
   library:
     lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    group: light.library # the bridge's room over these lamps
     # Its light states, the first that holds first: where a slot holds one of its lamps, a condition renders true,
     # or both; a row with neither always holds.
     states:
@@ -161,8 +163,9 @@ A room row names its `lamps`. It may name its light `states`, the first that hol
 `slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. Under
 `hand_off` (`slot`, `source`, `look`, `presence`, `clear`, where `look` is an off `values` look) it may name a fallback
 hold started when its lit lamps report turning off without an automation origin and more than 10 seconds after an
-engine, shadow or rule off call. With `shadow: true` the room is decided and recorded and sent nothing; see
-[Shadow](#shadow).
+engine, shadow or rule off call. Under `group` it may name the light entity that holds its lamps, a bridge's room or
+zone or a light group: a toggle or a step with an amount that reaches the whole room goes to it in one call; see
+[Commands](#commands). With `shadow: true` the room is decided and recorded and sent nothing; see [Shadow](#shadow).
 
 Every look names its `lamps`, the address it changes; a look of values may leave them out and then sets the lamps
 its wish names. More fields, all optional:
@@ -204,6 +207,7 @@ and the last good tables stay. Among the checks:
 - no key stands twice in one mapping of a file;
 - every section is one of the eight, every name is a name, and a name stands in one file only;
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
+- a room's group is a `light` entity, no lamp, and the group of one room only;
 - a room's light state stands once, its slot is a slot and its `while` a template;
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands, its
   `over_stream` looks and its `beside` technologies by their names;
@@ -280,6 +284,7 @@ data:
   action: step # step, toggle, recall or signal
   step: quarter # a row of the steps table
   direction: down
+  amount: 3 # optional: the caller's percent, sent relative
   address: library
   source: wall_dimmer
 ```
@@ -296,9 +301,22 @@ A command acts only on the lamps of its address where no wish of a slot above it
 dropped when that leaves none, and a recall of a look that goes out whole is dropped when a higher slot holds part
 of it. A command that the source's row names under `regardless` acts on every lamp of its address.
 
-- `step`: each lamp's brightness changes by its row's amount for the lamp's technology.
+- `step`: each lamp's brightness changes by its row's amount for the lamp's technology. With an `amount` (1 to 100),
+  the caller's percent of full brightness goes out instead as a relative step, `brightness_step_pct`, and Home
+  Assistant works each level out from what the light shows; the row then says only which lamps a step up reaches, its
+  amounts and floor do not apply, and a light the step leaves without brightness goes off. A knob that knows how far
+  it was turned hands its turn so.
 - `toggle`: the lit lamps of the address go off; if none is lit, all of them go on. Which of the two is decided once,
   when its first part leaves its queue.
+
+A toggle, or a step with an amount, whose address is a room that names its `group` goes to the group in one call where
+it reaches the whole room: no lamp of the room is held by a higher slot, the call reaches each lamp of it that Home
+Assistant can reach (a step down reaches the lit ones, so all of them must be lit), and the group reports exactly the
+room's lamps as its members (its `entity_id` attribute, as a bridge's room and a light group give it). A toggle then
+goes out as Home Assistant's `light.toggle` of the group, which switches the group off while a lamp of it is lit and
+on otherwise; a step as `light.turn_on` of the group with `brightness_step_pct`, which Home Assistant works out from
+the group's level. Otherwise the command goes to the lamps by name, as above. Such a command waits on the targets of
+the group and of the room's lamps together.
 - `recall`: sends its `look` once.
 - `signal`: each lamp blinks `blinks` times (3 unless set) of `period` seconds (1 unless set) against what it shows,
   then shows what it showed. A higher slot that takes one of its lamps meanwhile ends the blinking.

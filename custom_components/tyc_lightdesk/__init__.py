@@ -49,6 +49,7 @@ COMMAND_SCHEMA = vol.Schema(
         vol.Optional("limit", default=10): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
         vol.Optional("step"): cv.string,
         vol.Optional("direction"): vol.In(["up", "down"]),
+        vol.Optional("amount"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
         vol.Optional("look"): cv.string,
         vol.Optional("blinks", default=3): vol.All(vol.Coerce(int), vol.Range(min=1, max=20)),
         vol.Optional("period", default=1.0): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=10)),
