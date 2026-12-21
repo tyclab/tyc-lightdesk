@@ -2,7 +2,7 @@
   "issues": {
     "tables_refused": {
       "title": "Lightdesk's tables are refused",
-      "description": "The tables in {folder} failed their check, so the engine did not start. The reasons: {reasons}\n\nCorrect the tables, then restart Home Assistant."
+      "description": "The tables in {folder} failed their check. The reasons: {reasons}\n\nCorrect the tables, then reload Lightdesk or restart Home Assistant."
     }
   }
 }

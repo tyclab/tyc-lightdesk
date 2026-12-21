@@ -11,12 +11,20 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
-from . import DATA
+from . import DATA, DOMAIN
 from .engine import SIGNAL, SIGNAL_ROOMS, Lightdesk
+
+
+async def _async_remove_entity(hass: HomeAssistant, entity: RoomEntity) -> None:
+    await entity.async_remove(force_remove=True)
+    registry = er.async_get(hass)
+    if entity.unique_id and (entry_id := registry.async_get_entity_id("sensor", DOMAIN, entity.unique_id)):
+        registry.async_remove(entry_id)
 
 
 async def async_setup_platform(
@@ -34,7 +42,7 @@ async def async_setup_platform(
     def sync() -> None:
         for room in [room for room in rooms if room not in desk.tables.rooms]:
             for entity in rooms.pop(room):
-                hass.async_create_task(entity.async_remove(), f"tyc_lightdesk remove {entity.entity_id}")
+                hass.async_create_task(_async_remove_entity(hass, entity), f"tyc_lightdesk remove {entity.entity_id}")
         new = []
         for room in desk.tables.rooms:
             if room not in rooms:
@@ -54,6 +62,7 @@ class RoomEntity(SensorEntity):
     def __init__(self, desk: Lightdesk, room: str) -> None:
         self.desk = desk
         self.room = room
+        self._attr_unique_id = f"{DOMAIN}_{room}_{self.KIND}"
         self.entity_id = f"sensor.{room}_light_{self.KIND}"
         self._attr_name = f"{room} light {self.KIND}"
 

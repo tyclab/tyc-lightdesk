@@ -46,6 +46,8 @@ class Wish:
     keep_level: bool = False
     kept: dict[str, int] = field(default_factory=dict)
     """Per lamp, the brightness it had before this wish's look was first sent to it."""
+    live_kept: set[str] = field(default_factory=set)
+    """Lamps whose kept level came from a live send rather than shadow only."""
     sent_to: set[str] = field(default_factory=set)
     """The lamps this wish's look was sent to."""
     presence: str | None = None
@@ -66,6 +68,7 @@ class Wish:
             "condition": self.condition,
             "keep_level": self.keep_level,
             "kept": self.kept,
+            "live_kept": sorted(self.live_kept),
             "sent_to": sorted(self.sent_to),
             "presence": self.presence,
             "clear": self.clear,
@@ -86,6 +89,7 @@ class Wish:
             condition=data.get("condition"),
             keep_level=data.get("keep_level", False),
             kept=dict(data.get("kept", {})),
+            live_kept=set(data.get("live_kept", data.get("kept", {}).keys())),
             sent_to=set(data.get("sent_to", [])),
             presence=data.get("presence"),
             clear=data.get("clear"),

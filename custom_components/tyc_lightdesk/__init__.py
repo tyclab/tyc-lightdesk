@@ -66,7 +66,7 @@ RESERVE_SCHEMA = vol.Schema(
         vol.Optional("keep", default=False): cv.boolean,
     }
 )
-RECORD_SCHEMA = vol.Schema({vol.Optional("room"): cv.string})
+RECORD_SCHEMA = vol.Schema({vol.Optional("room"): cv.string, vol.Optional("clear", default=False): cv.boolean})
 RELEASED_SCHEMA = vol.Schema(
     {
         vol.Required("source"): cv.string,
@@ -104,10 +104,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         try:
             await desk.async_reload()
         except TablesError as err:
-            LOGGER.error("Tables of %s refused, the last good tables stay: %s", desk.folder, "; ".join(err.reasons))
-            raise HomeAssistantError(
-                f"Tables of {desk.folder} refused, the last good tables stay: {'; '.join(err.reasons)}"
-            ) from err
+            reasons = "; ".join(err.reasons)
+            LOGGER.error("Tables of %s refused, the last good tables stay: %s", desk.folder, reasons)
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                ISSUE,
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key=ISSUE,
+                translation_placeholders={"folder": str(desk.folder), "reasons": reasons},
+            )
+            raise HomeAssistantError(f"Tables of {desk.folder} refused, the last good tables stay: {reasons}") from err
+        ir.async_delete_issue(hass, DOMAIN, ISSUE)
 
     async def wish(call: ServiceCall) -> ServiceResponse:
         condition = call.data.get("while")
@@ -164,11 +173,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def record(call: ServiceCall) -> ServiceResponse:
         room = call.data.get("room")
+        clear = call.data["clear"]
         if room is None:
-            return {"record": desk.records()}
+            entries = desk.records()
+            evicted = desk.evicted
+            wishes = desk.active_wishes()
+            if clear:
+                desk.clear_records()
+            return {"record": entries, "evicted": evicted, "wishes": wishes}
         if room not in desk.tables.rooms:
             raise ServiceValidationError(f"Record refused: no room is named {room!r}")
-        return {"holder": desk.holder(room), "sent": desk.sent_record(room), "record": desk.records(room)}
+        entries = desk.records(room)
+        evicted = desk.evicted
+        wishes = desk.active_wishes(room)
+        if clear:
+            desk.clear_records(room)
+        return {
+            "holder": desk.holder(room),
+            "sent": desk.sent_record(room),
+            "record": entries,
+            "evicted": evicted,
+            "wishes": wishes,
+        }
 
     async_register_admin_service(hass, DOMAIN, "reload", reload)
     hass.services.async_register(DOMAIN, "wish", wish, WISH_SCHEMA, SupportsResponse.OPTIONAL)

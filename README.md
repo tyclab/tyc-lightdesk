@@ -4,10 +4,11 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.1.0`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
-one queue per bridge or board, reading each send's answer, holds lamps a hand switched, hands lamps to a stream and
-back, says per room what it decided and sent, and keeps a room in shadow. What the engine does is written in
-[`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
+Release `0.2.0`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
+one queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
+clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
+and back, says per room what it decided and sent, and keeps a room in shadow with observed outside service calls. What
+the engine does is written in [`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
 
 ## Install
 
@@ -157,8 +158,11 @@ A look is one of four kinds:
 | `actions` | a list of action calls; templates in their data are worked out when the look is sent | what the calls set |
 
 A room row names its `lamps`. It may name its light `states`, the first that holds first: a row holds where its
-`slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. With
-`shadow: true` the room is decided and recorded and sent nothing; see [Shadow](#shadow).
+`slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. Under
+`hand_off` (`slot`, `source`, `look`, `presence`, `clear`, where `look` is an off `values` look) it may name a fallback
+hold started when its lit lamps report turning off without an automation origin and more than 10 seconds after an
+engine, shadow or rule off call. With `shadow: true` the room is decided and recorded and sent nothing; see
+[Shadow](#shadow).
 
 Every look names its `lamps`, the address it changes; a look of values may leave them out and then sets the lamps
 its wish names. More fields, all optional:
@@ -248,10 +252,14 @@ The engine sends a lamp the look of its winner when the winner changes. When the
 gets nothing: it goes off only by a wish for off. Each send waits in its target's queue and is checked when it leaves
 it: it goes only to the lamps on which its wish still wins.
 
-A wish may keep the level (`keep_level: true`): before its look first goes to a lit lamp, the engine stores the lamp's
-brightness, and when the wish ends it gives the lamp that brightness back, after the look that wins on the lamp then,
-once that look is shown. Not where that look is of values, which set their own brightness, and not to a lamp that is
-off then: after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's level.
+A wish may keep the level (`keep_level: true`): before its look first goes to a lamp, the engine stores the lamp's
+brightness (on a WLED board, its coordinator's master brightness whether lit or dark, otherwise a lit lamp's
+attribute), and gives it back as a persisted pending restore when the wish ends and a look without an explicit level
+wins, surviving stream reservations, restarts, refused writes and winner changes, and waiting while no wish wins. On a
+WLED board the restore writes master brightness directly (with explicit off for an off target, keeping segment
+brightness and playlists intact); on any other lamp it goes only while the lamp is on then, not to a lamp that is off
+then (after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's level). An
+explicit brightness in a winning look, action, step or hand (during or after the wish) supersedes it.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
@@ -300,8 +308,9 @@ wait on its target, so that a press is not kept behind a run of sends to many la
 - Values go out lamp by lamp, each lamp in its target's queue. A scene, a preset or a look of action calls goes out
   whole, in the queue of its scene's or select's target, or of its lamps' targets together: such a send waits until
   each of those targets is free, so that no send to one of them overtakes it.
-- A scene that its look marks `dynamic` is recalled with Hue's action `hue.activate_scene` and its dynamic mode, and
-  without a speed; any other scene with `scene.turn_on`. A preset is selected by its option.
+- A Hue scene that its look marks `dynamic` (`true` or `false`) is recalled with Hue's action `hue.activate_scene` and
+  that `dynamic` boolean, and without a speed; any other scene (or a non-Hue scene) with `scene.turn_on`. A preset is
+  selected by its option.
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
   more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
   counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next
@@ -413,18 +422,20 @@ Each room of the tables has three entities, made at setup and again at each relo
 - `sensor.<room>_light_state`: the first of the room's light states that holds, the one value a rule reads; unknown
   where none holds or the room names none.
 - `sensor.<room>_light_holder`: the sources that win on the room's lamps, in the order of the lamps. Its attributes
-  give per lamp the winning wish's or reservation's id, slot and source; per wish that waits on a lamp of the room,
-  its source, its look and per lamp why; the looks that are gone; and whether the room is in shadow. Where they would
-  grow past 8 KB, the recorder's limit being 16 KB, they say less: first the number of lamps a wish waits on, then
-  the number of lamps per winning source, then the number of waits and gone looks.
+  give per lamp the winning wish's or reservation's id, slot and source (plus a winning wish's look, stored `until`
+  end, `presence` and `clear`); per wish that waits on a lamp of the room, its source, its look and per lamp why; the
+  looks that are gone; and whether the room is in shadow. Where they would grow past 8 KB, the recorder's limit being
+  16 KB, they say less: first the number of lamps a wish waits on, then the number of lamps per winning source, then
+  the number of waits and gone looks.
 - `sensor.<room>_light_sent`: the time of the last send to the room's lamps. Its attributes give per target (by the
   title of its integration entry, and its id where two share a title) the last send to the room's lamps: its time,
   its calls, its answer, why, and what it was for. Where they would grow past 8 KB, they keep the latest sends.
 
-The engine keeps a record of its own of the last 500 sends, calls not sent in shadow and reports of lamps in shadow;
-a send's entry gives each call's data and the look it was for.
-The action `tyc_lightdesk.record` gives it, and with a `room` that room's entries, its whole holder and its sent
-record:
+The engine keeps a record of its own of the last 2000 sends, calls not sent in shadow, observed outside service calls
+targeting shadow rooms and deduplicated reports of lamps in shadow, with the count of evicted entries and active
+wishes; a send's entry gives each call's data and the look it was for.
+The action `tyc_lightdesk.record` gives it (and clears it when `clear: true` is passed), and with a `room` that room's
+entries, its whole holder and its sent record:
 
 ```yaml
 action: tyc_lightdesk.record

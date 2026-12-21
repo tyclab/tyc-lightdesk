@@ -500,3 +500,16 @@ class PictureTests(StreamCase):
         self.assertEqual(self.calls.take()[-1], ("light", "turn_off", {"entity_id": STAIRS}))
         await self.answer(armed=False)
         self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+
+    async def test_rearm_from_keep_false_to_keep_true_does_not_capture_darkened_off(self) -> None:
+        """B1: arm 1 darkens stairs with keep=False; arm 2 re-arms darkening stairs with keep=True; release restores
+        the winning lit wish instead of arm 1's darkened off."""
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.calls.take()
+        await self.reserve("a1", darken="stairs", keep=False)
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS})])
+        await self.reserve("a2", darken="stairs", keep=True)
+        self.assertEqual(self.desk.reservations["show_player"].picture, {})
+        self.assertEqual(self.calls.take(), [])
+        await self.answer("a2", armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
