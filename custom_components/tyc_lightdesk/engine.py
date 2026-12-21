@@ -38,6 +38,7 @@ import json
 import logging
 import math
 from collections import deque
+from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -114,6 +115,8 @@ RECENT = CONFIRM
 """Seconds in which a lamp's report that matches an engine send or shadow would-send starts no outside hold."""
 HAND_OFF_GRACE = 10.0
 """Seconds after an engine, shadow or rule off within which an off report starts no hand_off hold."""
+UPTIME_WAIT = 60.0
+"""Seconds an outside level on a lamp an uptime sensor watches waits at most for that sensor's next reading."""
 RECORD = 2000
 """Entries the engine's own record keeps: sends, shadow would-sends, observed shadow calls and lamp reports."""
 ATTRIBUTES = 8192
@@ -368,10 +371,11 @@ class Lightdesk:
         """Per lamp, the loop time at which a non-user service call turned it off."""
         self.expected_brightness: dict[str, set[int]] = {}
         """Per lamp, brightness readings already explained by pre-override state or accepted sends."""
-        self.in_flight_brightness: dict[str, set[int]] = {}
-        """Per lamp, explicit brightnesses currently in flight before their call answers."""
-        self.pending_outside: dict[str, asyncio.Task[None]] = {}
-        """Per lamp, a deferred outside-brightness cancellation awaiting same-tick uptime checks."""
+        self.sending: dict[str, int] = {}
+        """Per lamp, the engine's calls to it that are on their way: what the lamp reports meanwhile is theirs."""
+        self.pending_outside: dict[str, tuple[int, Callable[[], object]]] = {}
+        """Per lamp, a level an outside report changed it to, waiting to be read as a hand's, and the cancel of that
+        wait. No level restore goes to the lamp while it waits."""
         self.signaling: set[str] = set()
         self.failures: dict[tuple[str, str], tuple[int, float]] = {}
         self.retry_timers: dict[tuple[str, str], CALLBACK_TYPE] = {}
@@ -408,8 +412,8 @@ class Lightdesk:
             lamp: vals for lamp, vals in self.expected_brightness.items() if lamp in lamps and vals
         }
         for lamp in list(self.pending_outside):
-            if lamp not in lamps and (task := self.pending_outside.pop(lamp, None)) is not None:
-                task.cancel()
+            if lamp not in lamps:
+                self._cancel_outside(lamp)
         for lamp in list(self.levels):
             if tables.room_of(lamp) not in tables.shadow:
                 if not self.levels[lamp].live:
@@ -551,11 +555,14 @@ class Lightdesk:
     def _note_failure(self, key: tuple[str, str], *, immediate: bool = False) -> None:
         count = self.failures.get(key, (0, 0.0))[0] + 1
         if not immediate and count < 2:
+            # A first refusal backs nothing off: the next decision may try again at once, and without one a retry
+            # comes after RETRY_BASE.
+            delay = RETRY_BASE
             self.failures[key] = (count, 0.0)
-            return
-        exponent = count - 1 if immediate else count - 2
-        delay = min(RETRY_CAP, RETRY_BASE * (2**exponent))
-        self.failures[key] = (count, self.hass.loop.time() + delay)
+        else:
+            exponent = count - 1 if immediate else count - 2
+            delay = min(RETRY_CAP, RETRY_BASE * (2**exponent))
+            self.failures[key] = (count, self.hass.loop.time() + delay)
         if cancel := self.retry_timers.pop(key, None):
             cancel()
 
@@ -832,7 +839,9 @@ class Lightdesk:
     def _schedule_level(self, lamp: str) -> None:
         """Queue a pending level restore when due and not already accompanying a queued LookSend."""
         pending = self.levels.get(lamp)
-        if pending is None or lamp in self.level_queued or not reachable(self.hass, lamp):
+        if pending is None or lamp in self.level_queued or lamp in self.pending_outside:
+            return
+        if not reachable(self.hass, lamp):
             return
         if self._in_backoff(("level", lamp)):
             return
@@ -993,13 +1002,12 @@ class Lightdesk:
 
     @callback
     def _stamp_before_send(self, calls: list[Call], lamps: tuple[str, ...], look: Look | None) -> list[int]:
-        """Stamp engine off timestamps and in-flight explicit brightnesses before calling services."""
+        """Stamp engine off timestamps and count the calls on their way to each lamp before calling services."""
         now = self.hass.loop.time()
         explicit = [b for b in _explicit_brightnesses(calls) if 1 <= b <= 255]
         turns_off = _calls_turn_off(look, calls)
         for lamp in lamps:
-            if explicit:
-                self.in_flight_brightness.setdefault(lamp, set()).update(explicit)
+            self.sending[lamp] = self.sending.get(lamp, 0) + 1
             if turns_off:
                 self.sent_off[lamp] = now
         for domain, action, _data, called in calls:
@@ -1056,12 +1064,11 @@ class Lightdesk:
         try:
             answer = await async_send(self.hass, calls, each, sent_calls)
         finally:
-            if explicit:
-                for lamp in lamps:
-                    if (inflight := self.in_flight_brightness.get(lamp)) is not None:
-                        inflight.difference_update(explicit)
-                        if not inflight:
-                            self.in_flight_brightness.pop(lamp, None)
+            for lamp in lamps:
+                if (count := self.sending.get(lamp, 0) - 1) > 0:
+                    self.sending[lamp] = count
+                else:
+                    self.sending.pop(lamp, None)
         if answer.answer == SENT:
             self._commit_expected_brightness(explicit, turns_off, lamps)
         return self._record(target, calls, lamps, by, answer, look)
@@ -1163,14 +1170,18 @@ class Lightdesk:
     async def _deliver_wled_level(self, lamp: str, *, off_target: bool) -> bool:
         """Send or shadow-record a pending WLED master brightness restore on `lamp`."""
         pending = self.levels.get(lamp)
-        if pending is None or not reachable(self.hass, lamp):
+        if pending is None or lamp in self.pending_outside or not reachable(self.hass, lamp):
             return False
         if self._in_backoff(("level", lamp)):
             return False
         in_shadow = self.tables.room_of(lamp) in self.tables.shadow
         if in_shadow and pending.shadow_done:
             return False
-        payload: dict[str, Any] = {"on": False, "bri": pending.level} if off_target else {"bri": pending.level}
+        # The write keeps a dark board dark: WLED lights a board on a positive bri without an explicit off. A look that
+        # lights the board lights it at this master.
+        coord = wled_coordinator(self.hass, lamp)
+        dark = off_target or (coord is not None and getattr(coord.data.state, "on", None) is False)
+        payload: dict[str, Any] = {"on": False, "bri": pending.level} if dark else {"bri": pending.level}
         calls: list[Call] = [("wled", "master", payload, {"entity_id": [lamp]})]
         answer = await self._send(target_of(self.hass, lamp), calls, (lamp,), "a kept level", automatic=False)
         if answer.answer == SENT:
@@ -1307,7 +1318,12 @@ class Lightdesk:
 
     async def _send_level_now(self, target: str, lamp: str) -> None:
         pending = self.levels.get(lamp)
-        if pending is None or self.tables.room_of(lamp) is None or not reachable(self.hass, lamp):
+        if (
+            pending is None
+            or lamp in self.pending_outside
+            or self.tables.room_of(lamp) is None
+            or not reachable(self.hass, lamp)
+        ):
             return
         if self._in_backoff(("level", lamp)):
             return
@@ -1964,8 +1980,7 @@ class Lightdesk:
         if new is None or new.state == STATE_UNKNOWN:
             return
         if new.state == STATE_UNAVAILABLE:
-            if (task := self.pending_outside.pop(lamp, None)) is not None:
-                task.cancel()
+            self._cancel_outside(lamp)
             if not new.attributes.get(ATTR_RESTORED):
                 self.away.add(lamp)
             return
@@ -1989,10 +2004,12 @@ class Lightdesk:
             elif new.state == STATE_OFF and old.state == STATE_ON and room in self.tables.hand_offs:
                 self._check_hand_off(self.tables.hand_offs[room], new)
 
+    def _uptime_sensors(self, lamp: str) -> set[str]:
+        """The uptime sensors that watch a lamp."""
+        return {sensor for address, sensor in self.tables.uptimes.items() if lamp in (self.tables.lamps(address) or ())}
+
     def _uptime_dropped(self, lamp: str) -> bool:
-        for address, sensor in self.tables.uptimes.items():
-            if lamp not in (self.tables.lamps(address) or ()):
-                continue
+        for sensor in self._uptime_sensors(lamp):
             cur = self._number(sensor)
             last = self.uptime.get(sensor)
             if cur is not None and last is not None and cur < last:
@@ -2025,9 +2042,9 @@ class Lightdesk:
         if self._uptime_dropped(lamp) or (new.context.parent_id is not None and new.context.user_id is None):
             self.expected_brightness[lamp] = {val}
             return
-        if lamp in self.level_queued or any(q_lamp == lamp for _, q_lamp in self.queued):
-            return
-        if val in self.in_flight_brightness.get(lamp, set()):
+        # What a lamp reports while an engine call to it is on its way is that call's. A send that waits in the queue
+        # has sent nothing yet: what the lamp reports meanwhile is read as any report.
+        if lamp in self.sending:
             return
         has_kept = lamp in self.levels or any(w.keep_level and lamp in w.kept for w in self.wishes.values())
         expected = self.expected_brightness.get(lamp)
@@ -2038,13 +2055,36 @@ class Lightdesk:
             if len(expected) > 1:
                 self.expected_brightness[lamp] = {val}
             return
-        if (task := self.pending_outside.pop(lamp, None)) is not None:
-            task.cancel()
-        self.pending_outside[lamp] = self.hass.async_create_task(
-            self._confirm_outside_brightness(lamp, val),
-            f"tyc_lightdesk outside_bri {lamp}",
-            eager_start=False,
+        self._await_outside(lamp, val)
+
+    @callback
+    def _await_outside(self, lamp: str, val: int) -> None:
+        """Read an outside level as a hand's on the next turn of the loop, or, where an uptime sensor that has read a
+        number watches the lamp, at that sensor's next reading that does not fall, or after UPTIME_WAIT without one:
+        a board that reboots lit reports its boot level before such a sensor, polled on its own, reads the fall."""
+        self._cancel_outside(lamp)
+        if any(sensor in self.uptime for sensor in self._uptime_sensors(lamp)):
+
+            @callback
+            def waited(_now: datetime) -> None:
+                self._confirm_soon(lamp, val)
+
+            self.pending_outside[lamp] = (val, async_call_later(self.hass, UPTIME_WAIT, waited))
+            return
+        self._confirm_soon(lamp, val)
+
+    @callback
+    def _confirm_soon(self, lamp: str, val: int) -> None:
+        self._cancel_outside(lamp)
+        task = self.hass.async_create_task(
+            self._confirm_outside_brightness(lamp, val), f"tyc_lightdesk outside_bri {lamp}", eager_start=False
         )
+        self.pending_outside[lamp] = (val, task.cancel)
+
+    @callback
+    def _cancel_outside(self, lamp: str) -> None:
+        if (waiting := self.pending_outside.pop(lamp, None)) is not None:
+            waiting[1]()
 
     async def _confirm_outside_brightness(self, lamp: str, val: int) -> None:
         self.pending_outside.pop(lamp, None)
@@ -2157,20 +2197,24 @@ class Lightdesk:
             return
         last = self.uptime.get(sensor)
         self.uptime[sensor] = value
-        if last is not None and value < last:
-            lamps = {
-                lamp
-                for address, uptime in self.tables.uptimes.items()
-                if uptime == sensor
-                for lamp in self.tables.lamps(address) or ()
-            }
+        lamps = {
+            lamp
+            for address, uptime in self.tables.uptimes.items()
+            if uptime == sensor
+            for lamp in self.tables.lamps(address) or ()
+        }
+        if last is None or value >= last:
+            # No reboot: a level a lamp of it reported from outside meanwhile was a hand's.
             for lamp in lamps:
-                if (task := self.pending_outside.pop(lamp, None)) is not None:
-                    task.cancel()
-                if (cur := self._current_device_brightness(lamp)) is not None:
-                    self.expected_brightness[lamp] = {cur}
-                self._clear_failures_for(lamp)
-            self._back(tuple(sorted(lamps)), "rebooted")
+                if (waiting := self.pending_outside.get(lamp)) is not None:
+                    self._confirm_soon(lamp, waiting[0])
+            return
+        for lamp in lamps:
+            self._cancel_outside(lamp)
+            if (cur := self._current_device_brightness(lamp)) is not None:
+                self.expected_brightness[lamp] = {cur}
+            self._clear_failures_for(lamp)
+        self._back(tuple(sorted(lamps)), "rebooted")
 
     @callback
     def _back(self, lamps: tuple[str, ...], why: str) -> None:

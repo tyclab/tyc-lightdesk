@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.2.0`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
+Release `0.2.1`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
 one queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
 and back, says per room what it decided and sent, and keeps a room in shadow with observed outside service calls. What
@@ -256,10 +256,15 @@ A wish may keep the level (`keep_level: true`): before its look first goes to a 
 brightness (on a WLED board, its coordinator's master brightness whether lit or dark, otherwise a lit lamp's
 attribute), and gives it back as a persisted pending restore when the wish ends and a look without an explicit level
 wins, surviving stream reservations, restarts, refused writes and winner changes, and waiting while no wish wins. On a
-WLED board the restore writes master brightness directly (with explicit off for an off target, keeping segment
-brightness and playlists intact); on any other lamp it goes only while the lamp is on then, not to a lamp that is off
-then (after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's level). An
-explicit brightness in a winning look, action, step or hand (during or after the wish) supersedes it.
+WLED board the restore writes master brightness directly (with explicit off for an off target or a board that is
+dark then, so that the restore lights no board, keeping segment brightness and playlists intact); on any other lamp
+it goes only while the lamp is on then, not to a lamp that is off then (after a wish for off, a lamp that a scene
+lights and that reports lit only later keeps the scene's level). An explicit brightness in a winning look, action,
+step or hand (during or after the wish) supersedes it. A level a lamp reports from outside is a hand's unless an
+engine call to the lamp is on its way then; a send that only waits in its queue has sent nothing. On a lamp an
+uptime row watches, it counts as a hand's at that sensor's next reading that does not fall, or after 60 seconds
+without one: a board that reboots lit reports its boot level before its uptime falls, and keeps what it owes. No
+restore goes to the lamp meanwhile.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
@@ -314,7 +319,8 @@ wait on its target, so that a press is not kept behind a run of sends to many la
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
   more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
   counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next
-  decision. The engine keeps each target's last send, its time and its answer. A look's action calls stop at the
+  decision, or after a first refusal by itself 5 seconds later. Repeated refusals on a target back off from 5 up to
+  60 seconds. The engine keeps each target's last send, its time and its answer. A look's action calls stop at the
   first that is refused, and a template in their data that cannot be worked out at the send refuses it; a command's
   calls are each made, so that a lamp that refuses keeps no other from it.
 - A scene or a select that Home Assistant no longer has, a preset's option the select no longer offers, or an action

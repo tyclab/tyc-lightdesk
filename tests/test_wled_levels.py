@@ -6,6 +6,7 @@ WLED.segment request serializers against an in-memory /json/state recorder, offl
 
 from __future__ import annotations
 
+import asyncio
 from types import MappingProxyType, SimpleNamespace
 
 from homeassistant import config_entries
@@ -16,6 +17,7 @@ from homeassistant.helpers import entity_registry as er
 from wled import WLED
 
 from custom_components.tyc_lightdesk import DATA
+from custom_components.tyc_lightdesk import engine as engine_module
 from custom_components.tyc_lightdesk import send as send_module
 from harness import DOMAIN, EngineCase, put_home
 
@@ -23,6 +25,7 @@ BOARD = "light.atelier_board"
 BENCH = "light.atelier_bench"
 SPOT = "light.atelier_spot"
 TIDE = ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"})
+UPTIME = "sensor.atelier_board_uptime"
 
 
 class WLEDClientRecorder:
@@ -43,8 +46,6 @@ class WLEDClientRecorder:
         assert (path, method) == ("/json/state", "POST")
         self.calls.append(dict(data))
         if self.hang:
-            import asyncio
-
             await asyncio.sleep(5)
         if self.refused:
             self.refused -= 1
@@ -350,9 +351,12 @@ class WLEDMasterRestoreTests(WLEDLevelCase):
         self.assertEqual(self.wled_client.take(), [{"bri": 50}])
         self.assertEqual(self.desk.levels[BOARD].level, 50)
 
-        # Person sets board brightness to 128 outside the engine before retry:
+        # Person sets board brightness to 128 outside the engine before retry; the board's uptime then reads on, so
+        # the 128 is a hand's and no reboot's:
         self.device.state.brightness = 128
         self.hass.states.async_set(BOARD, "on", {"brightness": 128})
+        await self.settle()
+        self.hass.states.async_set(UPTIME, "7")
         await self.settle()
         self.assertNotIn(BOARD, self.desk.levels)
         self.assertEqual(self.wled_client.take(), [])
@@ -575,6 +579,8 @@ class WLEDMasterRestoreTests(WLEDLevelCase):
         self.device.state.brightness = 128
         self.sync_ha_state(BOARD)
         await self.settle()
+        self.hass.states.async_set(UPTIME, "7")
+        await self.settle()
         self.assertNotIn(BOARD, self.desk.wishes[active_keep].kept)
         await self.release(active_keep)
         self.assertEqual(self.wled_client.take(), [])
@@ -640,4 +646,132 @@ class WLEDMasterRestoreTests(WLEDLevelCase):
         await self.wish(slot="rule", look="board_scene", address="board", source="stairs_motion")
         self.assertEqual(self.wled_client.take(), [{"bri": 50}])
         self.assertEqual(order, ["wled.master", "scene.turn_on"])
+        self.assertNotIn(BOARD, self.desk.levels)
+
+
+class RebootAndHandTests(WLEDLevelCase):
+    """A board that reboots lit, a hand beside a waiting send, and a master write to a dark board."""
+
+    async def override(self) -> str:
+        """An alarm that keeps the level over the board at master 50, which it lifts to 255."""
+        override = await self.wish(
+            slot="hand", look="alarm_red", address="board", source="wall_dimmer", keep_level=True
+        )
+        self.assertEqual(self.desk.wishes[override].kept, {BOARD: 50})
+        self.device.state.brightness = 255
+        self.sync_ha_state(BOARD)
+        await self.settle()
+        self.calls.take()
+        self.wled_client.take()
+        return override
+
+    async def master(self, level: int) -> None:
+        """The board's master changes outside the engine: a hand, or the board's own boot."""
+        self.device.state.brightness = level
+        self.sync_ha_state(BOARD)
+        await self.settle()
+
+    async def test_a_board_that_reboots_lit_keeps_the_level_an_active_wish_kept(self) -> None:
+        """M1: the board's light reports its boot level before its uptime sensor, polled on its own, reads the fall."""
+        self.hass.states.async_set(UPTIME, "100")
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        override = await self.override()
+
+        await self.master(128)
+        self.assertEqual(self.desk.wishes[override].kept, {BOARD: 50})
+        self.hass.states.async_set(UPTIME, "3")
+        await self.settle()
+        self.assertEqual(self.desk.wishes[override].kept, {BOARD: 50})
+        self.calls.take()
+        self.wled_client.take()
+
+        await self.release(override)
+        self.assertEqual(self.wled_client.take(), [{"bri": 50}])
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_board_that_reboots_lit_keeps_its_pending_restore(self) -> None:
+        """M1: a pending restore waits through the reboot's report and goes out once the uptime reads the fall."""
+        self.hass.states.async_set(UPTIME, "100")
+        await self.release(await self.override())
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        await self.master(128)
+        # A winner meanwhile gets its look, and the restore waits for the uptime's reading.
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        self.hass.states.async_set(UPTIME, "3")
+        await self.settle()
+        self.assertEqual(self.wled_client.take(), [{"bri": 50}])
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertNotIn(BOARD, self.desk.levels)
+
+    async def test_a_hand_on_a_board_with_an_uptime_counts_once_the_uptime_reads_on(self) -> None:
+        """A hand's level on a board an uptime sensor watches supersedes the kept level at the sensor's next reading
+        that does not fall; no restore goes out meanwhile."""
+        self.hass.states.async_set(UPTIME, "100")
+        await self.release(await self.override())
+        await self.master(128)
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        self.hass.states.async_set(UPTIME, "105")
+        await self.settle()
+        self.assertNotIn(BOARD, self.desk.levels)
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_hand_on_a_board_whose_uptime_stays_silent_counts_after_the_wait(self) -> None:
+        original = engine_module.UPTIME_WAIT
+        engine_module.UPTIME_WAIT = 0.05
+        self.addCleanup(setattr, engine_module, "UPTIME_WAIT", original)
+        self.hass.states.async_set(UPTIME, "100")
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        override = await self.override()
+
+        await self.master(128)
+        self.hass.states.async_set(UPTIME, STATE_UNAVAILABLE)
+        await asyncio.sleep(0.2)
+        await self.settle()
+        self.assertNotIn(BOARD, self.desk.wishes[override].kept)
+        await self.release(override)
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_a_hand_while_a_send_waits_in_the_queue_supersedes_the_pending_restore(self) -> None:
+        """M3: a send that waits for its board's turn has sent nothing yet; the hand's level is the hand's."""
+        await self.release(await self.override())
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        turn = self.desk.turns.setdefault(self.target(BOARD), asyncio.Lock())
+        await turn.acquire()
+        await self.call("wish", slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        await asyncio.sleep(0.05)
+        self.assertTrue(any(lamp == BOARD for _, lamp in self.desk.queued))
+        self.device.state.brightness = 128
+        self.sync_ha_state(BOARD)
+        await asyncio.sleep(0.05)
+        turn.release()
+        await self.settle()
+
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertNotIn(BOARD, self.desk.levels)
+        self.assertEqual(self.device.state.brightness, 128)
+
+    async def test_a_master_restore_leaves_a_dark_board_dark(self) -> None:
+        """N13: the restore before a preset writes the master only; the preset, not the restore, lights the board."""
+        await self.release(await self.override())
+        self.device.state.on = False
+        self.sync_ha_state(BOARD)
+        await self.settle()
+
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.wled_client.take(), [{"on": False, "bri": 50}])
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertFalse(self.device.state.on)
+        self.assertEqual(self.device.state.brightness, 50)
         self.assertNotIn(BOARD, self.desk.levels)
