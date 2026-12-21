@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.2.0`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
+Release `0.2.1`. This version loads and checks its tables, takes wishes and commands, sends each lamp's winner through
 one queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
 and back, says per room what it decided and sent, and keeps a room in shadow with observed outside service calls. What
