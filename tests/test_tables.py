@@ -335,6 +335,35 @@ MISTAKES = {
         "rooms:\n  ? [a, b]\n  : [light.cellar]\n",
         'more.yaml", line 2, column 3\nfound unhashable key',
     ),
+    "a room hand_off whose look is lit values": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n"
+        "    hand_off: {slot: hand, source: wall_dimmer, look: warm_low, "
+        "presence: binary_sensor.cellar_presence, clear: 60}\n",
+        "more.yaml: rooms.cellar.hand_off.look: warm_low is no off look of values",
+    ),
+    "a room hand_off whose source may not use its slot": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n"
+        '    hand_off: {slot: rule, source: wall_dimmer, look: "off", '
+        "presence: binary_sensor.cellar_presence, clear: 60}\n",
+        "more.yaml: rooms.cellar.hand_off: source wall_dimmer may not wish in slot rule",
+    ),
+    "a room hand_off whose presence is no binary_sensor": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n"
+        '    hand_off: {slot: hand, source: wall_dimmer, look: "off", '
+        "presence: sensor.cellar_presence, clear: 60}\n",
+        "more.yaml: rooms.cellar.hand_off.presence: Entity ID 'sensor.cellar_presence' does not belong to domain "
+        "'binary_sensor'",
+    ),
+    "a room hand_off whose clear time is zero": (
+        "more.yaml",
+        "rooms:\n  cellar:\n    lamps: [light.cellar]\n"
+        '    hand_off: {slot: hand, source: wall_dimmer, look: "off", '
+        "presence: binary_sensor.cellar_presence, clear: 0}\n",
+        "more.yaml: rooms.cellar.hand_off.clear: a room's clear time is above zero",
+    ),
 }
 
 
@@ -575,6 +604,10 @@ class ReloadTests(TablesCase):
         with self.assertRaises(HomeAssistantError):
             await self.reload()
         self.assertNotIn("doorbell", desk.tables.sources)
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, "tables_refused")
+        self.assertIsNotNone(issue)
+        self.assertIn("sources.doorbell: visitor is no slot", issue.translation_placeholders["reasons"])
         self.write("more.yaml", "sources:\n  doorbell: {slots: [rule]}\n")
         await self.reload()
         self.assertEqual(desk.tables.sources["doorbell"], ("rule",))
+        self.assertIsNone(ir.async_get(self.hass).async_get_issue(DOMAIN, "tables_refused"))

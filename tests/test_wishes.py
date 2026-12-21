@@ -385,6 +385,34 @@ class StoreTests(WishCase):
         self.assertEqual(self.desk.wishes, {})
         self.assertEqual(self.calls.take(), [])
 
+    async def test_corrupt_store_at_setup_logs_error_and_starts_empty(self) -> None:
+        """B9: corrupt storage file or unreadable version does not crash setup."""
+        await self.kill_and_start()
+        storage = self.config_dir / ".storage"
+        storage.mkdir(exist_ok=True)
+        (storage / "tyc_lightdesk.wishes").write_text("{corrupt json", encoding="utf-8")
+        self.lamps("off")
+        self.looks()
+        with self.assertLogs("homeassistant.helpers.storage", "ERROR"):
+            self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.desk.wishes, {})
+
+        await self.kill_and_start()
+        storage = self.config_dir / ".storage"
+        storage.mkdir(exist_ok=True)
+        (storage / "tyc_lightdesk.wishes").write_text(
+            '{"version": 99, "key": "tyc_lightdesk.wishes", "data": {}}',
+            encoding="utf-8",
+        )
+        self.lamps("off")
+        self.looks()
+        with self.assertLogs("custom_components.tyc_lightdesk", "ERROR") as logs:
+            self.assertTrue(await self.setup_engine())
+        self.assertTrue(any("could not be read, starting empty" in line for line in logs.output))
+        await self.start()
+        self.assertEqual(self.desk.wishes, {})
+
 
 class ReloadTests(WishCase):
     async def reload_with(self, file: str, text: str) -> None:

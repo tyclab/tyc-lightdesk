@@ -127,7 +127,10 @@ class HolderTests(RecordCase):
         self.assertEqual(
             holder.attributes["lamps"][SHELF], {"id": reservation, "slot": "stream", "source": "show_player"}
         )
-        self.assertEqual(holder.attributes["lamps"][LIBRARY[0]], {"id": wish_id, "slot": "rule", "source": "dusk_rule"})
+        self.assertEqual(
+            holder.attributes["lamps"][LIBRARY[0]],
+            {"id": wish_id, "slot": "rule", "source": "dusk_rule", "look": "library_dusk", "until": None},
+        )
         whole = "its look goes out whole and waits for the others"
         self.assertEqual(
             holder.attributes["waits"],
@@ -517,3 +520,91 @@ class ReloadTests(RecordCase):
             "      - {state: free}\n",
         )
         self.assertEqual(self.entity("library", "state").state, "hushed")
+
+    async def test_holder_exposes_hold_until_and_unreachable_look_entity_and_unique_ids(self) -> None:
+        # 1. Room sensors have unique_id, and removing a room removes its registry entries too.
+        registry = er.async_get(self.hass)
+        for kind in ("state", "holder", "sent"):
+            self.assertEqual(
+                registry.async_get_entity_id("sensor", "tyc_lightdesk", f"tyc_lightdesk_stairs_{kind}"),
+                f"sensor.stairs_light_{kind}",
+            )
+        self.hass.states.async_set("light.cellar_ceiling", "off")
+        await self.rooms(STAIRS_ROW, STAIRS_ROW + "  cellar:\n    lamps: [light.cellar_ceiling]\n")
+        self.assertIsNotNone(registry.async_get_entity_id("sensor", "tyc_lightdesk", "tyc_lightdesk_cellar_holder"))
+        await self.rooms("  cellar:\n    lamps: [light.cellar_ceiling]\n", "")
+        self.assertIsNone(registry.async_get_entity_id("sensor", "tyc_lightdesk", "tyc_lightdesk_cellar_holder"))
+
+        # 2. Hold expiry (until), look, presence and clear are exposed in holder and record for rollback.
+        self.press(DIMMER, "short_release")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "off", {})
+        await self.settle()
+        self.hass.states.async_set("binary_sensor.stairs_presence", "off")
+        await self.settle()
+        winner = self.entity("stairs", "holder").attributes["lamps"][STAIRS[0]]
+        self.assertEqual((winner["source"], winner["look"], winner["clear"]), ("wall_dimmer", "off", 600.0))
+        self.assertEqual(winner["presence"], "binary_sensor.stairs_presence")
+        remaining = (dt_util.parse_datetime(winner["until"]) - dt_util.utcnow()).total_seconds()
+        self.assertGreater(remaining, 590.0)
+        rec = await self.call("record", room="stairs")
+        self.assertEqual(rec["wishes"][0]["until"], winner["until"])
+
+        # 3. B7: an unavailable scene entity appears in holder.waits with its reason.
+        self.hass.states.async_set("scene.library_bright", STATE_UNAVAILABLE)
+        bright = await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
+        waits = self.entity("library", "holder").attributes["waits"]
+        self.assertEqual(waits[bright]["lamps"][LIBRARY[0]], "Home Assistant cannot reach scene.library_bright")
+        self.hass.states.async_set("scene.library_bright", "unknown")
+        await self.settle()
+        self.assertEqual(self.entity("library", "holder").attributes["waits"], {})
+
+    async def test_shadow_observed_calls_deduplicated_reports_eviction_and_clear(self) -> None:
+        from homeassistant.core import Context
+
+        await self.rooms(STAIRS_ROW, STAIRS_ROW + "    shadow: true\n")
+        await self.call("record", clear=True)
+
+        # Outside service call targeting a shadow lamp is captured with context metadata.
+        ctx = Context(user_id="u1", parent_id="p1")
+        await self.hass.services.async_call(
+            "light", "turn_on", {"entity_id": STAIRS[0], "brightness": 77}, blocking=True, context=ctx
+        )
+        await self.settle()
+        # Repeated identical state reports are deduplicated to one report entry.
+        for extra in ({"brightness": 77, "a": 1}, {"brightness": 77, "a": 2}, {"brightness": 77, "a": 3}):
+            self.hass.states.async_set(STAIRS[0], "on", extra, force_update=True)
+        await self.settle()
+
+        rec = await self.call("record", room="stairs", clear=True)
+        observed = [e for e in rec["record"] if e["kind"] == "observed_call"]
+        reports = [e for e in rec["record"] if e["kind"] == "report" and e["lamps"] == [STAIRS[0]]]
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(
+            (observed[0]["domain"], observed[0]["action"], observed[0]["context_id"], observed[0]["parent_id"]),
+            ("light", "turn_on", ctx.id, "p1"),
+        )
+        self.assertEqual(len(reports), 1)
+        self.assertEqual((await self.call("record", room="stairs"))["record"], [])
+
+        # Action look turning off via JSON {"on": false} in shadow records STATE_OFF in would.
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(
+            "looks:\n  stairs_json_off:\n    lamps: stairs\n    actions:\n"
+            "      - action: rest_command.atelier_board\n        data: {body: '{\"on\": false}'}\n",
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call("tyc_lightdesk", "reload", blocking=True)
+        await self.wish(slot="rule", look="stairs_json_off", address="stairs", source="stairs_motion")
+        self.press(DIMMER, "short_release")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "off", {})
+        await self.settle()
+        self.assertNotIn("wall_dimmer", [w.source for w in self.desk.wishes.values()])
+
+        # Ring buffer cap is 2000 and tracks evicted count past 2000.
+        self.assertEqual(engine_module.RECORD, 2000)
+        for i in range(2005):
+            self.desk._append_record({"kind": "probe", "rooms": ["stairs"], "n": i})
+        over = await self.call("record")
+        self.assertEqual(len(over["record"]), 2000)
+        self.assertGreaterEqual(over["evicted"], 5)

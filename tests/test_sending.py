@@ -564,3 +564,77 @@ class ReturnTests(SendCase):
         self.hass.states.async_set("light.atelier_board", "off")
         await self.settle()
         self.assertEqual(self.calls.take(), [])
+
+    async def test_a_static_hue_scene_with_dynamic_false(self) -> None:
+        await self.more(
+            "looks:\n  library_still:\n    lamps: library\n    scene: scene.library_bright\n"
+            "    dynamic: false\n    transition: 1.5\n"
+        )
+        await self.wish(slot="rule", look="library_still", address="library", source="dusk_rule")
+        self.assertEqual(
+            self.calls.take(),
+            [
+                (
+                    "hue",
+                    "activate_scene",
+                    {"entity_id": "scene.library_bright", "dynamic": False, "transition": 1.5},
+                )
+            ],
+        )
+
+    async def test_an_action_look_whose_scene_is_missing_then_comes_back(self) -> None:
+        await self.more(
+            "looks:\n  library_action_scene:\n    lamps: library\n    actions:\n"
+            "      - action: hue.activate_scene\n        target: {entity_id: scene.library_dusk}\n"
+            "        data: {dynamic: false}\n"
+        )
+        state = self.hass.states.get("scene.library_dusk")
+        self.hass.states.async_remove("scene.library_dusk")
+        wish_id = await self.wish(slot="rule", look="library_action_scene", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.desk.gone, {wish_id: "scene.library_dusk is gone"})
+        self.hass.states.async_set("scene.library_dusk", state.state, state.attributes)
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(),
+            [("hue", "activate_scene", {"entity_id": ["scene.library_dusk"], "dynamic": False})],
+        )
+        self.assertNotIn(wish_id, self.desk.gone)
+
+    async def test_repeated_refusals_back_off_across_unrelated_decisions_until_target_changes(self) -> None:
+        self.calls.refuse("select", "select_option", times=10)
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        # One immediate retry is allowed on the next decision, then backoff stops unrelated decisions from hammering.
+        s1 = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), [TIDE, TIDE, *on(STAIRS, WARM_LOW)])
+        await self.call("release", id=s1)
+        await self.settle()
+        await self.wish(slot="rule", look="off", address="stairs", source="stairs_motion")
+        await self.wish(slot="hand", look="warm_low", address="reading_lamp", source="wall_dimmer")
+        self.assertEqual(
+            self.calls.take(),
+            [*off(STAIRS), *on(["light.library_reading"], WARM_LOW)],
+        )
+        # When the preset select updates and stops refusing, backoff clears immediately and sends TIDE.
+        self.calls.refuse("select", "select_option", times=0)
+        self.hass.states.async_set("select.atelier_board_preset", "Wave", {"options": ["Wave", "Tide"]})
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
+
+    async def test_an_older_in_flight_send_does_not_overwrite_shown_of_a_newer_once_winner(self) -> None:
+        """B3: a slow HA scene on its own target finishes after a newer again: false look already ran on the lamp's
+        bridge: shown keeps the newer winner."""
+        er.async_get(self.hass).async_remove("scene.library_bright")
+        await self.more(
+            "looks:\n  reading_once:\n    lamps: reading_lamp\n    again: false\n"
+            "    values: {state: on, brightness: 90, color_temp_kelvin: 2500}\n"
+        )
+        entered, go = self.calls.hold("scene", "turn_on", "scene.library_bright")
+        await self.wish(False, slot="rule", look="library_bright", address="library", source="dusk_rule")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        newer = await self.wish(slot="hand", look="reading_once", address="reading_lamp", source="wall_dimmer")
+        self.assertEqual(self.desk.shown["light.library_reading"], newer)
+        go.set()
+        await self.settle()
+        self.assertEqual(self.desk.shown["light.library_reading"], newer)

@@ -230,10 +230,16 @@ record:
   name: Record
   description: >-
     The engine's own record, oldest first: its sends with their answers, the calls it would have sent to a room in
-    shadow, and what the lamps of such a room reported. With a room: that room's entries, its whole holder and its
-    sent record.
+    shadow, outside service calls targeting such a room, and deduplicated state reports of its lamps, plus active
+    wishes and the count of evicted entries. With a room: that room's entries, its whole holder and its sent record.
   fields:
     room:
       name: Room
       selector:
         text:
+    clear:
+      name: Clear
+      description: Clear the returned record entries after reading them.
+      default: false
+      selector:
+        boolean:

@@ -96,6 +96,18 @@ class LightState:
 
 
 @dataclass(frozen=True)
+class HandOff:
+    """A room's fallback hold when its lit lamps report turning off from outside the engine."""
+
+    room: str
+    slot: str
+    source: str
+    look: str
+    presence: str
+    clear: float
+
+
+@dataclass(frozen=True)
 class Tables:
     rooms: dict[str, tuple[str, ...]]
     sets: dict[str, tuple[str, ...]]
@@ -119,6 +131,8 @@ class Tables:
     """Per room, its light states, the first that holds first."""
     shadow: frozenset[str] = frozenset()
     """The rooms in shadow: decided and recorded, never sent to."""
+    hand_offs: dict[str, HandOff] = field(default_factory=dict)
+    """Per room that names one, the hold started when its lit lamps report off from outside."""
 
     def room_of(self, lamp: str) -> str | None:
         return next((room for room, lamps in self.rooms.items() if lamp in lamps), None)
@@ -203,15 +217,31 @@ def _named_action(config: dict) -> dict:
     return config
 
 
+def _above_zero(value: timedelta) -> timedelta:
+    if value <= timedelta(0):
+        raise vol.Invalid("a room's clear time is above zero")
+    return value
+
+
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 LIGHT_STATE = vol.Schema(
     {vol.Required("state"): _name, vol.Optional("slot"): _name, vol.Optional("while"): cv.template}
+)
+HAND_OFF = vol.Schema(
+    {
+        vol.Required("slot"): cv.string,
+        vol.Required("source"): cv.string,
+        vol.Required("look"): cv.string,
+        vol.Required("presence"): _entity("binary_sensor"),
+        vol.Required("clear"): vol.All(cv.positive_time_period, _above_zero),
+    }
 )
 ROOM = vol.Schema(
     {
         vol.Required("lamps"): _LAMPS,
         vol.Optional("shadow", default=False): cv.boolean,
         vol.Optional("states", default=[]): vol.All(cv.ensure_list, [LIGHT_STATE]),
+        vol.Optional("hand_off"): HAND_OFF,
     }
 )
 SET = _LAMPS
@@ -273,12 +303,6 @@ def _text(value: Any) -> str:
     if isinstance(value, bool):
         raise vol.Invalid(f"{value!r} is no text: YAML reads on, off, yes and no as true or false; quote it")
     return cv.string(value)
-
-
-def _above_zero(value: timedelta) -> timedelta:
-    if value <= timedelta(0):
-        raise vol.Invalid("a room's clear time is above zero")
-    return value
 
 
 CONTROL = vol.Schema(
@@ -514,6 +538,30 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         for look in names:
             if look not in looks:
                 reasons.append(f"{found['sources'][name][0]}: sources.{name}.over_stream: {look} is no look")
+    for room_name, room in room_rows.items():
+        if (hand_off := room.get("hand_off")) is None:
+            continue
+        where = f"{found['rooms'][room_name][0]}: rooms.{room_name}.hand_off"
+        row_like = {
+            "slot": hand_off["slot"],
+            "look": hand_off["look"],
+            "lamps": room_name,
+            "source": hand_off["source"],
+        }
+        if not slots_twice and (reason := _row_misfits(tables, row_like)):
+            reasons.append(f"{where}: {reason}")
+        if (look_obj := tables.looks.get(hand_off["look"])) is not None and not (
+            look_obj.kind == "values" and not look_obj.body["state"]
+        ):
+            reasons.append(f"{where}.look: {hand_off['look']} is no off look of values")
+        tables.hand_offs[room_name] = HandOff(
+            room=room_name,
+            slot=hand_off["slot"],
+            source=hand_off["source"],
+            look=hand_off["look"],
+            presence=hand_off["presence"],
+            clear=hand_off["clear"].total_seconds(),
+        )
     presses: dict[tuple[str, str], str] = {}
     for name, row in controls.items():
         where = f"{found['controls'][name][0]}: controls.{name}"

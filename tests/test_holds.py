@@ -463,3 +463,83 @@ class KeptEndTests(HoldCase):
         self.assertEqual(self.hold().id, hold.id)
         await self.walk()
         self.assertEqual(self.calls.take(), [])
+
+
+class HandOffFallbackTests(HoldCase):
+    """A room with hand_off starts a stored clear hold when lit lamps turn off from outside without a button event,
+    and ignores engine-originated or recent shadow would-offs."""
+
+    CLEAR = 0.4
+
+    async def enable_hand_off(self, *, shadow: bool = False) -> None:
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        text = rooms.read_text(encoding="utf-8")
+        extra = (
+            "    hand_off:\n"
+            "      slot: hand\n"
+            "      source: wall_dimmer\n"
+            '      look: "off"\n'
+            f"      presence: {PRESENCE}\n"
+            f"      clear: {self.CLEAR}\n"
+        )
+        if shadow:
+            extra += "    shadow: true\n"
+        rooms.write_text(
+            text.replace(
+                "  stairs:\n    lamps: [light.stairs_upper, light.stairs_lower]\n",
+                "  stairs:\n    lamps: [light.stairs_upper, light.stairs_lower]\n" + extra,
+            ),
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+
+    async def test_app_off_without_button_event_starts_hold_and_clears(self) -> None:
+        await self.enable_hand_off()
+        await self.lit_stairs()
+        # App turns the stairs off directly: no button event was fired.
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        hold = self.hold()
+        self.assertIsNotNone(hold)
+        self.assertEqual((hold.slot, hold.look, hold.clear), ("hand", "off", 0.4))
+        self.assertEqual(self.calls.take(), [])
+
+        # A fresh motion request stays dark while the hold runs.
+        await self.lit_stairs()
+        self.assertEqual(self.calls.take(), [])
+        self.hass.states.async_set(PRESENCE, "off")
+        await asyncio.sleep(0.5)
+        await self.settle()
+        self.assertIsNone(self.hold())
+        await self.walk()
+        self.assertEqual(self.calls.take(), WARM_STAIRS)
+
+    async def test_engine_off_send_does_not_start_false_hand_off(self) -> None:
+        await self.enable_hand_off()
+        await self.lit_stairs()
+        await self.wish(slot="rule", look="off", address="stairs", source="dusk_rule")
+        self.assertIsNone(self.hold())
+
+    async def test_shadow_would_off_takes_no_hand_off_while_manual_off_in_shadow_does(self) -> None:
+        await self.enable_hand_off(shadow=True)
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+
+        # Engine wishes off in shadow, then legacy rule switches lamps off: no hand_off hold!
+        rule_off = await self.wish(slot="rule", look="off", address="stairs", source="stairs_motion")
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+        await self.call("release", id=rule_off)
+        await self.settle()
+
+        # Engine wishes stairs lit in shadow, legacy rule lights them, then app turns them off: hand_off starts!
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())

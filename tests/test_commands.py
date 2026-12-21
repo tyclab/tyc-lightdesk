@@ -486,3 +486,16 @@ class KeptLevelTests(CommandCase):
         self.assertEqual(self.calls.take(), [])
         await self.release(dim)
         self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+
+    async def test_multi_lamp_signal_stopped_by_higher_slot_restores_remaining_lamps(self) -> None:
+        """B4: when a signal flashes the library and the alarm takes only the reading lamp, ceiling and shelf get
+        their pre-signal brightness back instead of staying flashed."""
+        for lamp in ("light.library_ceiling", "light.library_reading", "light.library_shelf"):
+            self.lamp(lamp, 150)
+        await self.command(False, action="signal", address="library", source="wall_dimmer", period=0.2)
+        await asyncio.sleep(0.05)
+        await self.call("wish", slot="alarm", look="alarm_red", address="reading_lamp", source="smoke_alarm")
+        await self.settle()
+        self.assertEqual(self.hass.states.get("light.library_ceiling").attributes["brightness"], 150)
+        self.assertEqual(self.hass.states.get("light.library_shelf").attributes["brightness"], 150)
+        self.assertEqual(self.hass.states.get("light.library_reading").attributes["brightness"], 255)
