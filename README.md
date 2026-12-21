@@ -160,8 +160,9 @@ A look is one of four kinds:
 A room row names its `lamps`. It may name its light `states`, the first that holds first: a row holds where its
 `slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. Under
 `hand_off` (`slot`, `source`, `look`, `presence`, `clear`, where `look` is an off `values` look) it may name a fallback
-hold started when its lit lamps report turning off from outside the engine. With `shadow: true` the room is decided and
-recorded and sent nothing; see [Shadow](#shadow).
+hold started when its lit lamps report turning off without an automation origin and more than 10 seconds after an
+engine, shadow or rule off call. With `shadow: true` the room is decided and recorded and sent nothing; see
+[Shadow](#shadow).
 
 Every look names its `lamps`, the address it changes; a look of values may leave them out and then sets the lamps
 its wish names. More fields, all optional:
@@ -254,9 +255,11 @@ it: it goes only to the lamps on which its wish still wins.
 A wish may keep the level (`keep_level: true`): before its look first goes to a lamp, the engine stores the lamp's
 brightness (on a WLED board, its coordinator's master brightness whether lit or dark, otherwise a lit lamp's
 attribute), and gives it back as a persisted pending restore when the wish ends and a look without an explicit level
-wins, surviving stream reservations, restarts, refused writes and winner changes. On a WLED board the restore writes
-master brightness directly (with explicit off for an off target, keeping segment brightness and playlists intact); an
-explicit brightness in a winning look, action, step or hand supersedes it.
+wins, surviving stream reservations, restarts, refused writes and winner changes, and waiting while no wish wins. On a
+WLED board the restore writes master brightness directly (with explicit off for an off target, keeping segment
+brightness and playlists intact); on any other lamp it goes only while the lamp is on then, not to a lamp that is off
+then (after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's level). An
+explicit brightness in a winning look, action, step or hand (during or after the wish) supersedes it.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
@@ -305,9 +308,9 @@ wait on its target, so that a press is not kept behind a run of sends to many la
 - Values go out lamp by lamp, each lamp in its target's queue. A scene, a preset or a look of action calls goes out
   whole, in the queue of its scene's or select's target, or of its lamps' targets together: such a send waits until
   each of those targets is free, so that no send to one of them overtakes it.
-- A scene that its look marks `dynamic` (`true` or `false`) is recalled with Hue's action `hue.activate_scene` and
-  that `dynamic` boolean, and without a speed; any other scene with `scene.turn_on`. A preset is selected by its
-  option.
+- A Hue scene that its look marks `dynamic` (`true` or `false`) is recalled with Hue's action `hue.activate_scene` and
+  that `dynamic` boolean, and without a speed; any other scene (or a non-Hue scene) with `scene.turn_on`. A preset is
+  selected by its option.
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
   more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
   counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next

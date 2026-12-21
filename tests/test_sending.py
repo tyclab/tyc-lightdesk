@@ -638,3 +638,45 @@ class ReturnTests(SendCase):
         go.set()
         await self.settle()
         self.assertEqual(self.desk.shown["light.library_reading"], newer)
+
+    async def test_f6_f10_n15_backoff_reboot_generation_and_non_hue_dynamic_scene(self) -> None:
+        """F6: routine bulb report on the same bridge does not reset backoff.
+        F10: reboot during an in-flight look bumps shown_gen so the rebooted board gets a re-send.
+        N15: dynamic flag on a non-Hue scene falls back to scene.turn_on."""
+        # F6: scene on Library bridge refuses twice (entering backoff); a routine on->on report on a Library bulb
+        # does NOT reset backoff or re-trigger the refused scene.
+        self.calls.refuse("scene", "turn_on", times=10)
+        await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
+        s1 = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(
+            [c[:2] for c in self.calls.take() if c[:2] == ("scene", "turn_on")],
+            [("scene", "turn_on"), ("scene", "turn_on")],
+        )
+        self.hass.states.async_set("light.library_ceiling", "on", {"brightness": 100})
+        await self.hass.services.async_call(DOMAIN, "release", {"id": s1}, blocking=True)
+        await self.settle()
+        self.assertEqual([c[:2] for c in self.calls.take() if c[:2] == ("scene", "turn_on")], [])
+        self.calls.refuse("scene", "turn_on", times=0)
+
+        # F10: board reboots while select.select_option is in flight -> re-sends once in-flight send finishes!
+        self.hass.states.async_set("sensor.atelier_board_uptime", "100")
+        await self.desk.async_reload()
+        entered, go = self.calls.hold("select", "select_option", "select.atelier_board_preset")
+        await self.wish(False, slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        self.hass.states.async_set("sensor.atelier_board_uptime", "2")
+        go.set()
+        await self.settle()
+        self.assertEqual([c for c in self.calls.take() if c == TIDE], [TIDE, TIDE])
+
+        # N15: non-Hue scene with dynamic: false uses scene.turn_on instead of hue.activate_scene.
+        registry = er.async_get(self.hass)
+        registry.async_get_or_create("scene", "homeassistant", "ha_still", suggested_object_id="ha_still")
+        self.hass.states.async_set("scene.ha_still", "unknown")
+        await self.more(
+            "looks:\n  stairs_ha_still:\n    lamps: stairs\n    scene: scene.ha_still\n    dynamic: false\n"
+        )
+        self.calls.take()
+        await self.wish(slot="hand", look="stairs_ha_still", address="stairs", source="wall_dimmer")
+        self.assertEqual(self.calls.take(), [("scene", "turn_on", {"entity_id": "scene.ha_still"})])

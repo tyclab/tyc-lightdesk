@@ -96,8 +96,8 @@ Met by: whoever writes a home's tables; a home's rules.
 
 ### Requirement: A lamp goes off only by a wish for off
 
-When the last wish on a lamp ends, the engine SHALL send that lamp nothing, and a board's pending master restore
-SHALL wait for a winner. A lamp SHALL go off only because a wish names off.
+When the last wish on a lamp ends, the engine SHALL send that lamp nothing, and any pending level restore SHALL
+wait for a winner. A lamp SHALL go off only because a wish names off.
 
 Met by: a home's rules.
 
@@ -113,6 +113,29 @@ Met by: a home's rules.
 - **THEN** the board gets no call while no wish wins, and gets its saved master level once a look without a level
   wins
 - Proof: `tests/test_wled_levels.py`.
+
+### Requirement: A step and a kept level
+
+A brightness step SHALL change what its lamps show by the amount its row names for each technology, and never to
+off where its row says so. A wish MAY ask to keep the level: the engine SHALL store what the lamp showed before
+its first override and give it back when a look without an explicit level wins after that wish ends, respecting
+later hand changes and sending to a non-WLED lamp only while it is on.
+
+Met by: a person at home; a home's rules.
+
+#### Scenario: A step down that never goes off
+
+- **WHEN** a step down of a quarter reaches the library with two lamps lit, one of them at the lowest level
+- **THEN** both lit lamps step down, none goes off, and the dark lamp gets no call
+- Proof: `tests/test_commands.py`.
+
+#### Scenario: A kept level comes back
+
+- **WHEN** a wish that keeps the level dims the atelier's board and then ends into a look without an explicit
+  level
+- **THEN** the board gets the level it had before that wish, while a dark non-WLED lamp stays dark and a hand
+  change during the wish supersedes the kept level
+- Proof: `tests/test_commands.py`.
 
 ### Requirement: A standing wish names a whole look; a command is sent once
 
@@ -335,15 +358,16 @@ Met by: a person at home; whoever writes a home's tables.
 - **WHEN** the stairs carry a `hand_off` row, a rule's wish lit them and an app switches their lamps off without a
   button event
 - **THEN** the configured off hold starts and keeps a fresh motion wish dark until the stairs were clear for their
-  time, while an engine off or recent shadow would-off starts no hold
+  time, while an automation-originated off or an off within 10 seconds of an engine, shadow or rule off starts no
+  hold
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: Looks are sent as the tables write them
 
-A scene SHALL be recalled as its look says: a scene whose look sets `dynamic` true or false SHALL be recalled via
-`hue.activate_scene` with that `dynamic` value and without a speed, and any other scene with `scene.turn_on`. A
-preset SHALL be selected by its option. Values SHALL be sent whole, and action calls with their data as worked out
-at the send.
+A scene SHALL be recalled as its look says: a Hue scene whose look sets `dynamic` true or false SHALL be recalled
+via `hue.activate_scene` with that `dynamic` value and without a speed, and any other scene with `scene.turn_on`.
+A preset SHALL be selected by its option. Values SHALL be sent whole, and action calls with their data as worked
+out at the send.
 
 Met by: whoever writes a home's tables.
 

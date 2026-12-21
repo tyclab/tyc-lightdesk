@@ -472,6 +472,7 @@ class HandOffFallbackTests(HoldCase):
     CLEAR = 0.4
 
     async def enable_hand_off(self, *, shadow: bool = False) -> None:
+        put_home(self.config_dir / "lightdesk")
         rooms = self.config_dir / "lightdesk" / "rooms.yaml"
         text = rooms.read_text(encoding="utf-8")
         extra = (
@@ -539,6 +540,75 @@ class HandOffFallbackTests(HoldCase):
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         for lamp in STAIRS:
             self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_hand_off_shadow_call_before_wish_automation_context_and_10s_grace(self) -> None:
+        """F1 Traces A, B, C:
+        - Trace A: legacy rule calls light.turn_off (including via a light group) before handing its shadow wish;
+          bridge echoes off context-free -> no hand_off hold.
+        - Trace B: automation off report (parent_id set, user_id None) takes no hold; user off (user_id set) does.
+        - Trace C: context-free off arriving 8 s (>5 s, <=10 s) after engine off takes no hold; past 10 s takes one.
+        """
+        from homeassistant.core import Context
+
+        # Trace A: shadow rule calls light.turn_off on a light group BEFORE handing its shadow wish.
+        await self.enable_hand_off(shadow=True)
+        self.hass.states.async_set("light.stairs_group", "on", {"entity_id": list(STAIRS)})
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        await self.hass.services.async_call(
+            "light",
+            "turn_off",
+            {"entity_id": "light.stairs_group"},
+            blocking=True,
+            context=Context(parent_id="legacy_rule"),
+        )
+        # Bridge reports individual lamps off with fresh context-free Context before shadow wish arrives.
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+        # Trace B (live): automation context parent_id takes no hold; authenticated user_id does!
+        await self.enable_hand_off(shadow=False)
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        auto_ctx = Context(parent_id="away_reconcile")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "off", {}, context=auto_ctx)
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        user_ctx = Context(user_id="person_1", parent_id="ui_action")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "off", {}, context=user_ctx)
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+        await self.call("release", id=self.hold().id)
+        await self.settle()
+
+        # Trace C (live): engine off report delayed by 8 s (>5 s, <=10 s) starts no hold; >10 s starts one.
+        self.desk.rule_off.clear()
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        now = self.hass.loop.time()
+        for lamp in STAIRS:
+            self.desk.sent_off[lamp] = now - 8.0
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+            self.desk.sent_off[lamp] = now - 11.0
         await self.settle()
         self.bridge_sets(STAIRS, "off")
         await self.settle()

@@ -608,3 +608,38 @@ class ReloadTests(RecordCase):
         over = await self.call("record")
         self.assertEqual(len(over["record"]), 2000)
         self.assertGreaterEqual(over["evicted"], 5)
+
+    async def test_shadow_observed_calls_resolve_light_groups_devices_and_registry_areas(self) -> None:
+        """F11: outside service calls targeting an HA light group, a device_id or a registry area_id in shadow are
+        recorded in observed_call with the resolved room lamps."""
+        from homeassistant.helpers import area_registry as ar
+        from homeassistant.helpers import device_registry as dr
+
+        await self.rooms(STAIRS_ROW, STAIRS_ROW + "    shadow: true\n")
+        await self.call("record", clear=True)
+
+        # 1. Light group entity expanding to STAIRS.
+        self.hass.states.async_set("light.stairs_zone", "off", {"entity_id": list(STAIRS)})
+        await self.hass.services.async_call("light", "turn_on", {"entity_id": "light.stairs_zone"}, blocking=True)
+
+        # 2. Device target and registry area target (with an area id distinct from the room key "stairs").
+        area_reg = ar.async_get(self.hass)
+        stairwell_area = area_reg.async_create("Upper Stairwell")
+        dev_reg = dr.async_get(self.hass)
+        entry_id = er.async_get(self.hass).async_get(STAIRS[0]).config_entry_id
+        device = dev_reg.async_get_or_create(config_entry_id=entry_id, identifiers={("zha", "stairs-upper-dev")})
+        dev_reg.async_update_device(device.id, area_id=stairwell_area.id)
+        er.async_get(self.hass).async_update_entity(STAIRS[0], device_id=device.id)
+
+        await self.hass.services.async_call("light", "turn_off", {"device_id": device.id}, blocking=True)
+        await self.hass.services.async_call("light", "turn_on", {"area_id": stairwell_area.id}, blocking=True)
+        await self.settle()
+
+        rec = await self.call("record", room="stairs", clear=True)
+        observed = [e for e in rec["record"] if e["kind"] == "observed_call"]
+        self.assertEqual(len(observed), 3)
+        self.assertEqual(observed[0]["lamps"], list(STAIRS))
+        self.assertEqual(observed[1]["lamps"], [STAIRS[0]])
+        self.assertEqual(observed[1]["target"], {"device_id": [device.id]})
+        self.assertEqual(observed[2]["lamps"], [STAIRS[0]])
+        self.assertEqual(observed[2]["target"], {"area_id": [stairwell_area.id]})

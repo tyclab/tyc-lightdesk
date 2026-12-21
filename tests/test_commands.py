@@ -302,8 +302,18 @@ class KeptLevelTests(CommandCase):
         self.lamp("light.atelier_board", 200)
         dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
         self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=60, color_temp_kelvin=2400)])
+        # F7: releasing the last wish sends nothing; the kept level waits until a non-level look wins.
         await self.release(dim)
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.desk.levels["light.atelier_board"].level, 200)
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_after_the_look_that_wins_then(self) -> None:
         await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
@@ -344,6 +354,7 @@ class KeptLevelTests(CommandCase):
         self.assertEqual(self.calls.take(), [])
 
     async def test_back_when_the_end_passed_while_home_assistant_was_down(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         self.lamp("light.atelier_board", 200)
         until = (dt_util.utcnow() + timedelta(seconds=0.3)).isoformat()
         await self.wish(
@@ -352,12 +363,20 @@ class KeptLevelTests(CommandCase):
         await self.kill_and_start()
         await asyncio.sleep(0.4)
         self.lamps("off")
+        self.looks()
         self.lamp("light.atelier_board", 60)
         self.assertTrue(await self.setup_engine())
         await self.start()
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_back_when_a_reload_drops_the_wish(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         self.lamp("light.atelier_board", 200)
         await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
         self.calls.take()
@@ -368,10 +387,18 @@ class KeptLevelTests(CommandCase):
         (self.config_dir / "lightdesk" / "controls.yaml").unlink()  # its rows name the source
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         await self.settle()
-        self.assertEqual(self.desk.wishes, {})
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual([w.source for w in self.desk.wishes.values()], ["dusk_rule"])
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_a_release_while_its_own_look_is_on_the_way(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.calls.take()
         self.lamp("light.atelier_board", 200)
         entered, go = self.calls.hold("light", "turn_on")
         dim = (
@@ -386,16 +413,27 @@ class KeptLevelTests(CommandCase):
         await self.settle()
         board = ["light.atelier_board"]
         self.assertEqual(
-            self.calls.take(), [turn_on(board, brightness=60, color_temp_kelvin=2400), turn_on(board, brightness=200)]
+            self.calls.take(),
+            [
+                turn_on(board, brightness=60, color_temp_kelvin=2400),
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(board, brightness=200),
+            ],
         )
 
     async def test_each_kept_level_goes_back_once(self) -> None:
         """The dim reached the board first and the bench later; it ends while its look is on the way to the bench:
         the board gets its level at the end, the bench after its send, each once."""
+        self.hass.states.async_set("scene.atelier_dusk", "unknown")
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(
+            "sets:\n  bench: [light.atelier_bench]\n"
+            "looks:\n  atelier_dusk:\n    lamps: atelier\n    scene: scene.atelier_dusk\n",
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.wish(slot="rule", look="atelier_dusk", address="atelier", source="dusk_rule")
         self.lamp("light.atelier_board", 200)
         self.lamp("light.atelier_bench", 150)
-        (self.config_dir / "lightdesk" / "more.yaml").write_text("sets:\n  bench: [light.atelier_bench]\n")
-        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         away = await self.wish(slot="away", look="warm_low", address="bench", source="away_mode")
         dim = await self.wish(slot="hand", look="alarm_red", address="atelier", source="wall_dimmer", keep_level=True)
         self.calls.take()
@@ -406,8 +444,9 @@ class KeptLevelTests(CommandCase):
         await self.call("release", id=dim)
         go.set()
         await self.settle()
+        made = self.calls.take()
         self.assertEqual(
-            self.calls.take(),
+            [c for c in made if c[:2] == ("light", "turn_on")],
             [
                 turn_on(["light.atelier_bench"], brightness=255, rgb_color=(255, 0, 0)),
                 turn_on(["light.atelier_board"], brightness=200),
@@ -438,13 +477,22 @@ class KeptLevelTests(CommandCase):
         )
         await self.kill_and_start()
         self.lamps("off")
+        self.looks()
         self.lamp("light.atelier_board", 60)
         for sensor in ("binary_sensor.dimmed", "binary_sensor.red"):
             self.hass.states.async_set(sensor, "off")
         self.assertTrue(await self.setup_engine())
         await self.start()
         self.assertEqual(self.desk.wishes, {})
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(self.calls.take(), [])
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_two_ends_that_pass_while_home_assistant_starts(self) -> None:
         """Both ends are still to come when the engine is set up and have passed when Home Assistant has started."""
@@ -456,6 +504,7 @@ class KeptLevelTests(CommandCase):
         await self.wish(slot="rule", look="alarm_red", address="board", source="dusk_rule", until=until)
         await self.kill_and_start()
         self.lamps("off")
+        self.looks()
         self.lamp("light.atelier_board", 60)
         self.assertTrue(await self.setup_engine())
         self.assertEqual(len(self.desk.wishes), 2)
@@ -463,29 +512,119 @@ class KeptLevelTests(CommandCase):
         await self.start()
         await self.settle()
         self.assertEqual(self.desk.wishes, {})
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(self.calls.take(), [])
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_a_release_before_home_assistant_has_started(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         self.lamp("light.atelier_board", 200)
         dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
         await self.kill_and_start()
         self.lamps("off")
+        self.looks()
         self.lamp("light.atelier_board", 60)
         self.assertTrue(await self.setup_engine())
         await self.call("release", id=dim)
         await self.start()
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
 
     async def test_the_kept_level_survives_a_restart(self) -> None:
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
         self.lamp("light.atelier_board", 200)
         dim = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True)
         await self.kill_and_start()
+        self.lamps("off")
+        self.looks()
         self.lamp("light.atelier_board", 60)
         self.assertTrue(await self.setup_engine())
         await self.start()
         self.assertEqual(self.calls.take(), [])
         await self.release(dim)
-        self.assertEqual(self.calls.take(), [turn_on(["light.atelier_board"], brightness=200)])
+        self.assertEqual(
+            self.calls.take(),
+            [
+                ("select", "select_option", {"entity_id": "select.atelier_board_preset", "option": "Tide"}),
+                turn_on(["light.atelier_board"], brightness=200),
+            ],
+        )
+
+    async def test_non_wled_kept_level_skips_dark_lamp_and_respects_hand_change_during_wish(self) -> None:
+        """F3 & F4: on a non-WLED lamp, a kept level never wakes a dark lamp (Nor overwrites a scene that reports
+        lit only later), and a hand brightness change while the keep_level wish is active clears the saved level."""
+        # F3: Hue lamp kept 180, goes off, then a room scene wins while the lamp is off -> stays off, and a delayed
+        # bridge "on" report from the scene keeps the scene's own brightness (100) rather than replaying 180.
+        self.lamp("light.library_reading", 180)
+        dim = await self.wish(
+            slot="hand", look="warm_low", address="reading_lamp", source="wall_dimmer", keep_level=True
+        )
+        self.lamp("light.library_reading", None)
+        await self.settle()
+        self.calls.take()
+        await self.wish(slot="rule", look="library_dusk", address="library", source="dusk_rule")
+        await self.release(dim)
+        self.assertEqual(
+            self.calls.take(),
+            [("hue", "activate_scene", {"entity_id": "scene.library_dusk", "dynamic": True})],
+        )
+        self.assertEqual(self.hass.states.get("light.library_reading").state, "off")
+        self.lamp("light.library_reading", 100)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        self.assertNotIn("light.library_reading", self.desk.levels)
+
+        # F4: Hue lamp at 180, dimmed to 60 with keep_level=True, then hand sets 120 during the dim -> 180 is cleared.
+        self.lamp("light.library_reading", 180)
+        await self.settle()
+        dim2 = await self.wish(
+            slot="hand", look="warm_low", address="reading_lamp", source="wall_dimmer", keep_level=True
+        )
+        self.assertEqual(self.desk.wishes[dim2].kept["light.library_reading"], 180)
+        self.calls.take()
+        self.lamp("light.library_reading", 120)
+        await self.settle()
+        self.assertNotIn("light.library_reading", self.desk.wishes[dim2].kept)
+        await self.release(dim2)
+        self.assertEqual(
+            self.calls.take(),
+            [("hue", "activate_scene", {"entity_id": "scene.library_dusk", "dynamic": True})],
+        )
+        self.assertEqual(self.hass.states.get("light.library_reading").attributes["brightness"], 120)
+
+    async def test_signal_refused_restore_retries_winner_instead_of_leaving_lamp_flashed(self) -> None:
+        """F9: if the post-blink restore of a signal is refused, shown is cleared so the winning wish re-sends."""
+        await self.wish(slot="rule", look="warm_low", address="reading_lamp", source="dusk_rule")
+        self.calls.take()
+        orig_handle = self.calls.handle
+        call_num = 0
+
+        async def fail_second_turn_on(call):
+            nonlocal call_num
+            if (call.domain, call.service) == ("light", "turn_on"):
+                call_num += 1
+                if call_num == 2:
+                    from homeassistant.exceptions import HomeAssistantError
+
+                    self.calls.made.append((call.domain, call.service, dict(call.data)))
+                    raise HomeAssistantError("bridge dropped restore")
+            return await orig_handle(call)
+
+        self.hass.services.async_register("light", "turn_on", fail_second_turn_on)
+        await self.command(action="signal", address="reading_lamp", source="wall_dimmer", blinks=1, period=0.1)
+        await self.settle()
+        self.assertEqual(self.hass.states.get("light.library_reading").attributes["brightness"], 60)
 
     async def test_multi_lamp_signal_stopped_by_higher_slot_restores_remaining_lamps(self) -> None:
         """B4: when a signal flashes the library and the alarm takes only the reading lamp, ceiling and shelf get

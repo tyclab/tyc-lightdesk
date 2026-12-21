@@ -76,8 +76,12 @@ def calls_for(hass: HomeAssistant, look: Look, lamps: tuple[str, ...]) -> list[C
         return [("light", "turn_off", dict(timing), {"entity_id": [lamp]}) for lamp in lamps]
     if look.kind == "scene":
         if look.dynamic is not None:
-            # Home Assistant's scene action omits Hue's dynamic flag; Hue's own action carries true or false.
-            return [("hue", "activate_scene", {"dynamic": look.dynamic, **timing}, {"entity_id": look.body})]
+            entry = er.async_get(hass).async_get(look.body)
+            if (entry is not None and entry.platform == "hue") or (
+                entry is None and hass.services.has_service("hue", "activate_scene")
+            ):
+                # Home Assistant's scene action omits Hue's dynamic flag; Hue's own action carries true or false.
+                return [("hue", "activate_scene", {"dynamic": look.dynamic, **timing}, {"entity_id": look.body})]
         return [("scene", "turn_on", timing, {"entity_id": look.body})]
     if look.kind == "preset":
         return [("select", "select_option", {"option": look.body["option"]}, {"entity_id": look.body["select"]})]

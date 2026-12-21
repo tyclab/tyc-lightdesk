@@ -39,35 +39,38 @@ turning the device on.
 ### 2. Persisted `PendingLevel` debt per lamp and causal ordering
 
 - **Choice:** Persist `levels` in `tyc_lightdesk.wishes` storage as per-lamp `PendingLevel` records (`level`,
-  `wled`, `live`, `shadow_done`), independent of a single `after` wish id. Track `last_wish_sent` separately from
-  `shown` so `_darken` (streams) and `_back` (offline/reboot) never discard `wish.kept` before a `keep_level` wish
-  ends. Wait while `winner` is `None` (on WLED boards or dark lamps) or a `Reservation`. Cancel when a winning
-  look (`values` on, or `actions` setting `brightness`/`brightness_pct` or top-level JSON `bri`), a `step` command
-  or an outside hand brightness change sets an explicit level. On WLED boards, execute a lit restore immediately
-  before the winning look inside the target's held turn (and an off restore with `on: False` right after an off
-  look), keeping the debt due on `REFUSED` or `NO_ANSWER`. In shadow, record the `SHADOW` entry once without
-  calling `coordinator.wled` and without consuming a `live` debt.
+  `live`, `shadow_done`), independent of a single `after` wish id, alongside `expected_brightness` per lamp.
+  Track `last_wish_sent` separately from `shown` so `_darken` (streams) and `_back` (offline/reboot) never discard
+  `wish.kept` before a `keep_level` wish ends. Wait while `winner` is `None` or a `Reservation`. Cancel a kept or
+  pending level when a winning look (`values` on, or `actions` setting `brightness`/`brightness_pct` or top-level
+  JSON `bri`), a `step` command or an outside hand brightness change (during or after the wish) sets an explicit
+  level. On WLED boards, execute a lit restore immediately before the winning look under the board's held turn (and
+  an off restore with `on: False` right after an off look), keeping the debt due on `REFUSED` or `NO_ANSWER`. On
+  non-WLED lamps, send a pending restore only while the lamp is `on`. In shadow, record the `SHADOW` entry once
+  without calling `coordinator.wled` and without consuming a `live` debt.
 - **Alternatives considered:** Tying `LevelSend` to one `after` wish id in memory (rejected: loses restores across
   restarts and winner renewals while a board is offline).
 
 ### 3. Static Hue scenes and `actions` look entity checks
 
-- **Choice:** In `send.calls_for`, check `if look.dynamic is not None:` and send `hue.activate_scene` with
-  `{"dynamic": look.dynamic, **timing}`; keep `scene.turn_on` when `dynamic` is `None`. Extract static `scene.*`
-  and `select.*` entity ids from `actions` looks so `gone()`, `_watch()` and `why_waiting()` treat missing or
-  `unavailable` scene/select targets identically across `scene`, `preset` and `actions` looks.
+- **Choice:** In `send.calls_for`, check `if look.dynamic is not None:` on a Hue scene (falling back to
+  `scene.turn_on` for non-Hue scenes) and send `hue.activate_scene` with `{"dynamic": look.dynamic, **timing}`;
+  keep `scene.turn_on` when `dynamic` is `None`. Extract static `scene.*` and `select.*` entity ids from `actions`
+  looks so `gone()`, `_watch()` and `why_waiting()` treat missing or `unavailable` scene/select targets
+  identically across `scene`, `preset` and `actions` looks.
 - **Alternatives considered:** Requiring `actions` looks for `dynamic: false` (rejected: loses native scene syntax).
 
 ### 4. Room `hand_off` fallback, exposed hold expiry and shadow `observed_call`
 
 - **Choice:** Allow optional `hand_off: {slot, source, look, presence, clear}` on `rooms.<room>` (checked that
-  `look` is off `values` and `(slot, source, room)` is a valid wish). When a lit lamp transitions `on -> off` and
-  all reachable lamps of the room read `off` without an active control press wait, an engine off send within
-  `RECENT`, or a shadow `would`-off within `RECENT`, start the stored hold. Expose `look` and `until` (plus
-  `presence` and `clear` when present) on winning wishes in `holder(room)`, and return `evicted`, `wishes` and
-  optional `clear: true` from `tyc_lightdesk.record`. For shadow rooms, listen to `EVENT_CALL_SERVICE` (excluding
-  contexts created by `send._async_call`), deduplicate unchanged `(state, brightness)` reports, and raise `RECORD`
-  to 2000.
+  `look` is off `values` and `(slot, source, room)` is a valid wish). When a lit lamp transitions `on -> off`
+  without an automation parent context (`user_id` unset and `parent_id` set) and all reachable lamps of the room
+  read `off` without an active control press wait or an engine, shadow `would` or non-user rule off within 10 s,
+  start the stored hold. Expose `look` and `until` (plus `presence` and `clear` when present) on winning wishes in
+  `holder(room)`, and return `evicted`, `wishes` and optional `clear: true` from `tyc_lightdesk.record`. For
+  shadow rooms, listen to `EVENT_CALL_SERVICE` (excluding contexts created by `send._async_call` and resolving
+  light groups, `device_id` and registry `area_id`), deduplicate unchanged `(state, brightness)` reports, and
+  raise `RECORD` to 2000.
 
 ### 5. Bounded refusal backoff, stream re-arm guard, signal restore and resilience
 

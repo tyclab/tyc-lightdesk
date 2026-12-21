@@ -513,3 +513,131 @@ class WLEDMasterRestoreTests(WLEDLevelCase):
         await self.wish(slot="rule", look="atelier_tide", address="board", source="stairs_motion")
         self.assertEqual(self.wled_client.take(), [{"bri": 50}])
         self.assertNotIn(BOARD, self.desk.levels)
+
+    async def test_f2_f4_f8_f12_n14_review_regressions(self) -> None:
+        """Covers F2 (restart colour report, reboot light-before-uptime report, segment-only change, shadow reports),
+        F4 (WLED app change during active keep_level wish), F8 (live debt preserved across shadow keep_level and
+        shadow explicit level), F12 (nested keep_level inherits outer 50), and N14 (pre-look restore on HA scene)."""
+        # 1. F12: Nested keep_level wish inherits outer wish's 50 rather than capturing 255.
+        outer = await self.wish(slot="hand", look="alarm_red", address="board", source="wall_dimmer", keep_level=True)
+        self.device.state.brightness = 255
+        self.sync_ha_state(BOARD)
+        inner = await self.wish(slot="alarm", look="alarm_red", address="board", source="smoke_alarm", keep_level=True)
+        self.assertEqual(self.desk.wishes[outer].kept[BOARD], 50)
+        self.assertEqual(self.desk.wishes[inner].kept[BOARD], 50)
+        await self.release(outer)
+        await self.release(inner)
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        # 2. F2 Trace C: Segment-only brightness change (45 -> 200) moves HA scaled brightness without changing master.
+        self.device.state.segments[0].brightness = 200
+        self.sync_ha_state(BOARD)
+        await self.settle()
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        # 3. F2 Trace A: HA restarts while debt 50 waits (no winner); colour/segment report at master 255 keeps 50.
+        await self.kill_and_start()
+        await self.add_targets()
+        self.lamps("off")
+        self.looks()
+        self.device, self.wled_client, self.coordinator = self.attach_wled(BOARD, on=True, master_bri=255, seg_bri=45)
+        self.hass.states.async_set("sensor.atelier_board_uptime", "100")
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+        self.hass.states.async_set(BOARD, "on", {"brightness": 45, "rgb_color": (0, 255, 0)}, force_update=True)
+        await self.settle()
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+
+        # 4. F2-B: Refused restore in backoff, then board reboots and light state (boot bri 128) arrives BEFORE uptime!
+        self.wled_client.refused = 1
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.wled_client.take(), [{"bri": 50}])
+        self.assertEqual(self.desk.levels[BOARD].level, 50)
+        self.calls.take()
+        self.device.state.brightness = 128
+        self.sync_ha_state(BOARD)
+        self.hass.states.async_set("sensor.atelier_board_uptime", "2")
+        await self.settle()
+        self.assertEqual(self.wled_client.take(), [{"bri": 50}])
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertNotIn(BOARD, self.desk.levels)
+
+        # 5. F4 (WLED): App sets master 128 DURING an active keep_level wish -> ending the wish keeps 128!
+        active_keep = await self.wish(
+            slot="hand", look="alarm_red", address="board", source="wall_dimmer", keep_level=True
+        )
+        self.device.state.brightness = 255
+        self.sync_ha_state(BOARD)
+        self.assertEqual(self.desk.wishes[active_keep].kept[BOARD], 50)
+        self.calls.take()
+        self.wled_client.take()
+        self.device.state.brightness = 128
+        self.sync_ha_state(BOARD)
+        await self.settle()
+        self.assertNotIn(BOARD, self.desk.wishes[active_keep].kept)
+        await self.release(active_keep)
+        self.assertEqual(self.wled_client.take(), [])
+        self.assertEqual(self.calls.take(), [TIDE])
+
+        # 6. F8 & N14: Live debt preserved across shadow keep_level + shadow explicit level, then restored BEFORE a
+        # scene look on another target once out of shadow.
+        self.device.state.brightness = 50
+        self.sync_ha_state(BOARD)
+        await self.settle()
+        live_keep = await self.wish(
+            slot="hand", look="alarm_red", address="board", source="wall_dimmer", keep_level=True
+        )
+        self.device.state.brightness = 255
+        self.sync_ha_state(BOARD)
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        base_rooms = rooms.read_text(encoding="utf-8")
+        rooms.write_text(
+            base_rooms.replace(
+                "  atelier:\n    lamps: [light.atelier_board, light.atelier_bench]\n",
+                "  atelier:\n    lamps: [light.atelier_board, light.atelier_bench]\n    shadow: true\n",
+            ),
+            encoding="utf-8",
+        )
+        self.hass.states.async_set("scene.board_scene", "unknown")
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(
+            "looks:\n  board_scene:\n    lamps: board\n    scene: scene.board_scene\n",
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+        await self.release(live_keep)
+        # Shadow keep_level wish and shadow explicit-level wish do not destroy the live debt!
+        shadow_keep = await self.wish(
+            slot="alarm", look="alarm_red", address="board", source="smoke_alarm", keep_level=True
+        )
+        await self.release(shadow_keep)
+        explicit_shadow = await self.wish(slot="hand", look="warm_low", address="board", source="wall_dimmer")
+        self.assertTrue(self.desk.levels[BOARD].live)
+        await self.release(explicit_shadow)
+        await self.wish(slot="rule", look="board_scene", address="board", source="dusk_rule")
+        self.calls.take()
+        self.wled_client.take()
+
+        # Leave shadow and switch to a fresh scene winner: wled.master({"bri": 50}) runs BEFORE scene.turn_on!
+        order: list[str] = []
+        orig_req = self.wled_client.request
+        orig_handle = self.calls.handle
+
+        async def rec_wled(*a, **kw):
+            order.append("wled.master")
+            return await orig_req(*a, **kw)
+
+        async def rec_ha(call):
+            order.append(f"{call.domain}.{call.service}")
+            return await orig_handle(call)
+
+        self.wled_client.request = rec_wled
+        self.hass.services.async_register("scene", "turn_on", rec_ha)
+        rooms.write_text(base_rooms, encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+        await self.wish(slot="rule", look="board_scene", address="board", source="stairs_motion")
+        self.assertEqual(self.wled_client.take(), [{"bri": 50}])
+        self.assertEqual(order, ["wled.master", "scene.turn_on"])
+        self.assertNotIn(BOARD, self.desk.levels)
