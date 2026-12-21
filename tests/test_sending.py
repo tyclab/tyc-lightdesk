@@ -12,6 +12,7 @@ from homeassistant.const import ATTR_RESTORED, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.tyc_lightdesk import DATA
+from custom_components.tyc_lightdesk import engine as engine_module
 from custom_components.tyc_lightdesk import send as send_module
 from harness import DOMAIN, EngineCase, put_home
 
@@ -171,6 +172,21 @@ class AnswerTests(SendCase):
         # Not counted as sent: the board gets the look at the next decision.
         await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
         self.assertEqual(self.calls.take(), [TIDE, TIDE, *on(STAIRS, WARM_LOW)])
+        self.assertEqual(self.desk.shown["light.atelier_board"], self.desk.winner("light.atelier_board").id)
+
+    async def test_a_first_refusal_is_tried_again_without_another_decision(self) -> None:
+        """N16: a look refused once goes out again after the retry's base wait, though nothing else is decided."""
+        original = engine_module.RETRY_BASE
+        engine_module.RETRY_BASE = 0.05
+        self.addCleanup(setattr, engine_module, "RETRY_BASE", original)
+        self.calls.refuse("select", "select_option")
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [TIDE])
+        self.assertNotIn("light.atelier_board", self.desk.shown)
+
+        await asyncio.sleep(0.2)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [TIDE])
         self.assertEqual(self.desk.shown["light.atelier_board"], self.desk.winner("light.atelier_board").id)
 
     async def test_action_calls_stop_at_the_first_refusal(self) -> None:
