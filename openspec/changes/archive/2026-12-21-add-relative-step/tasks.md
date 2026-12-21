@@ -28,4 +28,4 @@
 - [x] 3.1 The README, `services.yaml` and the example home describe the amount and the group.
 - [x] 3.2 Run `ruff check .`, `ruff format --check .`, `openspec validate --all --strict` and the full offline
       Home Assistant 2026.12.2 suite.
-- [ ] 3.3 Version `0.2.2` in `manifest.json` and `README.md`.
+- [x] 3.3 Version `0.2.2` in `manifest.json` and `README.md`.
