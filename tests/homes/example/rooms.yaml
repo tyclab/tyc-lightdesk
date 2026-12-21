@@ -2,6 +2,7 @@
 rooms:
   library:
     lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    group: light.library # the bridge's room over these lamps
     # Its light states, the first that holds first: where a slot holds one of its lamps, a condition renders true,
     # or both; a row with neither always holds.
     states:

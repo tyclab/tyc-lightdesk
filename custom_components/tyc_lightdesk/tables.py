@@ -133,6 +133,9 @@ class Tables:
     """The rooms in shadow: decided and recorded, never sent to."""
     hand_offs: dict[str, HandOff] = field(default_factory=dict)
     """Per room that names one, the hold started when its lit lamps report off from outside."""
+    groups: dict[str, str] = field(default_factory=dict)
+    """Per room that names one, the light entity that holds its lamps (a bridge's room or zone, a light group): a toggle
+    or a relative step that reaches the whole room goes to it in one call."""
 
     def room_of(self, lamp: str) -> str | None:
         return next((room for room, lamps in self.rooms.items() if lamp in lamps), None)
@@ -242,6 +245,7 @@ ROOM = vol.Schema(
         vol.Optional("shadow", default=False): cv.boolean,
         vol.Optional("states", default=[]): vol.All(cv.ensure_list, [LIGHT_STATE]),
         vol.Optional("hand_off"): HAND_OFF,
+        vol.Optional("group"): _entity("light"),
     }
 )
 SET = _LAMPS
@@ -468,6 +472,17 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
                     f"{lamp} stands in both"
                 )
             room_of.setdefault(lamp, room)
+    room_groups: dict[str, str] = {}
+    for room, row in room_rows.items():
+        if (group := row.get("group")) is None:
+            continue
+        where = f"{found['rooms'][room][0]}: rooms.{room}.group"
+        if group in room_of:
+            reasons.append(f"{where}: {group} is a lamp of rooms.{room_of[group]}; a group holds a room's lamps")
+        elif first := next((other for other, named in room_groups.items() if named == group), None):
+            reasons.append(f"{where}: {group} is the group of rooms.{first} already")
+        else:
+            room_groups[room] = group
     for name, lamps in sets.items():
         file = found["sets"][name][0]
         if name in rooms:
@@ -494,6 +509,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         beside=beside,
         states=states,
         shadow=frozenset(name for name, room in room_rows.items() if room["shadow"]),
+        groups=room_groups,
     )
     for room, rows in states.items():
         where = f"{found['rooms'][room][0]}: rooms.{room}.states"

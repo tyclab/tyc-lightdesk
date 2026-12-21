@@ -70,7 +70,8 @@ command:
   description: >-
     Queues a step, a toggle, a recall or a signal for an address and answers with its id. It is checked when it
     leaves the queue, sent once if it still applies and otherwise dropped, and it acts only on lamps that no higher
-    slot than its source's holds. A command is no wish: nothing holds the lamps after it.
+    slot than its source's holds. A command is no wish: nothing holds the lamps after it. A toggle, or a step with an
+    amount, to a room that names its group goes to the group in one call where it reaches the whole room.
   fields:
     action:
       name: Action
@@ -117,6 +118,17 @@ command:
       selector:
         select:
           options: [up, down]
+    amount:
+      name: Amount
+      description: >-
+        For a step: the caller's percent of full brightness, sent as a relative step that Home Assistant works out from
+        what each light shows. The step's row then says only which lamps a step up reaches; its amounts and floor do
+        not apply, and a light the step leaves without brightness goes off.
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
     look:
       name: Look
       description: For a recall, the look it sends once.

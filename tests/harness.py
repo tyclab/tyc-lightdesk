@@ -2,7 +2,8 @@
 
 Run from the repository root, so that `custom_components` is importable: Home Assistant's loader finds the engine
 there. The lamps' and the boards' actions are replaced by fakes that record each call; a light's fake also sets the
-light's state as the lamp would report it. A fake can be made slow, can refuse a call, and can hold one.
+light's state as the lamp would report it, and a group's call its members' as a bridge's room does. A fake can be made
+slow, can refuse a call, and can hold one.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ EXAMPLE_LAMPS = (
 FAKE_ACTIONS = (
     ("light", "turn_on"),
     ("light", "turn_off"),
+    ("light", "toggle"),
     ("scene", "turn_on"),
     ("hue", "activate_scene"),
     ("select", "select_option"),
@@ -50,6 +52,7 @@ TARGETS = {
         "light.library_reading",
         "light.library_shelf",
         "light.atelier_bench",
+        "light.library",
         "scene.library_dusk",
         "scene.library_bright",
     ),
@@ -131,25 +134,49 @@ class Calls:
         return None
 
     def report(self, entity_id: str, action: str, data: dict[str, Any]) -> None:
+        """What the light reports after the call. Home Assistant works a toggle and a step out from the light's own
+        state (homeassistant/components/light/helper.py): for a group from the group's, and the group's bridge then
+        gives each member the same, as a bridge's room does; the group then reports on while a member is on."""
         old = self.hass.states.get(entity_id)
         attributes = dict(old.attributes) if old else {}
+        lit = old is not None and old.state == "on"
+        if action == "toggle":
+            action = "turn_off" if lit else "turn_on"
+        brightness = (attributes.get("brightness") or 0) if lit else 0
         if action == "turn_off":
-            self.hass.states.async_set(entity_id, "off", {})
-            return
-        brightness = attributes.get("brightness") or 0
-        if "brightness" in data:
-            brightness = data["brightness"]
+            level = 0
+        elif "brightness" in data:
+            level = data["brightness"]
         elif "brightness_step_pct" in data:
-            brightness = brightness + round(255 * data["brightness_step_pct"] / 100)
+            level = round((round(brightness / 255 * 100) + data["brightness_step_pct"]) / 100 * 255)
         elif "brightness_step" in data:
-            brightness = brightness + data["brightness_step"]
-        elif not brightness:
-            brightness = 255
-        brightness = max(0, min(255, brightness))
-        if brightness == 0:
+            level = brightness + data["brightness_step"]
+        else:
+            level = None
+        if members := attributes.get("entity_id"):
+            for member in members:
+                self.set_level(member, level)
+            levels = [
+                state.attributes.get("brightness") or 255
+                for member in members
+                if (state := self.hass.states.get(member)) is not None and state.state == "on"
+            ]
+            group = {"entity_id": members} | ({"brightness": round(sum(levels) / len(levels))} if levels else {})
+            self.hass.states.async_set(entity_id, "on" if levels else "off", group)
+            return
+        self.set_level(entity_id, level)
+
+    def set_level(self, entity_id: str, level: int | None) -> None:
+        """A light at a level: 0 is off; None keeps its own, or full where it has none."""
+        old = self.hass.states.get(entity_id)
+        attributes = dict(old.attributes) if old else {}
+        if level is None:
+            level = (attributes.get("brightness") or 255) if old is not None and old.state == "on" else 255
+        level = max(0, min(255, level))
+        if level == 0:
             self.hass.states.async_set(entity_id, "off", {})
             return
-        attributes["brightness"] = brightness
+        attributes["brightness"] = level
         self.hass.states.async_set(entity_id, "on", attributes)
 
     def take(self) -> list[tuple[str, str, dict[str, Any]]]:

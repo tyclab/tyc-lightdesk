@@ -13,7 +13,8 @@ gets the look that wins on it then. A scene or a select that comes back lets the
 
 A command (a step, a toggle, a recall or a signal) is split by target and waits in the same queues, ahead of the
 sends there. It is checked when it leaves a queue, sent once if it still applies, and otherwise dropped; it is not
-stored, so a restart never sends it again.
+stored, so a restart never sends it again. A toggle, or a step that carries the caller's amount, to a room that names
+its group goes to the group in one call where it reaches the whole room.
 
 A hand is a row of the control table, or a room's `hand_off` fallback for lit lamps turned off from outside. A press
 is a new event of the row's control and kind; when the row's lamps report what the row causes, the press takes a hold:
@@ -203,6 +204,8 @@ class Command:
     """The loop time by which it must leave the queue."""
     step: str | None = None
     direction: str | None = None
+    amount: int | None = None
+    """For a step, the caller's percent of full brightness, sent relative; None for its row's amount."""
     look: str | None = None
     blinks: int = 3
     period: float = 1.0
@@ -308,6 +311,15 @@ def _calls_turn_off(look: Look | None, calls: list[Call]) -> bool:
             continue
         return False
     return True
+
+
+def _steps_to_off(state: State | None, pct: int) -> bool:
+    """Whether Home Assistant switches a light off for a step of `pct` percent: it works the new level out from the
+    light's own in whole percent and switches the light off where none is left (`process_turn_on_params` in
+    homeassistant/components/light/helper.py)."""
+    brightness = state.attributes.get("brightness") if state is not None and state.state == STATE_ON else None
+    level = brightness if isinstance(brightness, (int, float)) and not isinstance(brightness, bool) else 0
+    return round((round(level / 255 * 100) + pct) / 100 * 255) <= 0
 
 
 class Lightdesk:
@@ -1001,14 +1013,17 @@ class Lightdesk:
             yield
 
     @callback
-    def _stamp_before_send(self, calls: list[Call], lamps: tuple[str, ...], look: Look | None) -> list[int]:
-        """Stamp engine off timestamps and count the calls on their way to each lamp before calling services."""
+    def _stamp_before_send(
+        self, calls: list[Call], lamps: tuple[str, ...], look: Look | None, off: tuple[str, ...] = ()
+    ) -> list[int]:
+        """Stamp engine off timestamps and count the calls on their way to each lamp before calling services. `off`:
+        the lamps the calls switch off where the calls do not say so themselves (a group's toggle, a step)."""
         now = self.hass.loop.time()
         explicit = [b for b in _explicit_brightnesses(calls) if 1 <= b <= 255]
         turns_off = _calls_turn_off(look, calls)
         for lamp in lamps:
             self.sending[lamp] = self.sending.get(lamp, 0) + 1
-            if turns_off:
+            if turns_off or lamp in off:
                 self.sent_off[lamp] = now
         for domain, action, _data, called in calls:
             if (domain, action) == ("light", "turn_off") and called:
@@ -1046,21 +1061,23 @@ class Lightdesk:
         whole: bool = False,
         look: str | None = None,
         sent_calls: list[Call] | None = None,
+        off: tuple[str, ...] = (),
     ) -> Answer:
         """Send, and record the answer as the target's last send and as the last send to each room of the lamps.
 
         What would reach a lamp of a room in shadow is recorded and not sent: a call to lamps by name loses those
-        lamps; a look that goes out `whole` and reaches such a lamp goes nowhere, to none of its lamps.
+        lamps; a look that goes out `whole` and reaches such a lamp goes nowhere, to none of its lamps. A call to a
+        room's group goes out whole. `off`: the lamps the calls switch off where the calls do not say so themselves.
         """
         look_obj = self.tables.looks.get(look) if look else None
         shadow = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
         if shadow:
-            calls = self._shadow(target, calls, lamps, shadow, by, automatic, whole, look, look_obj)
+            calls = self._shadow(target, calls, lamps, shadow, by, automatic, whole, look, look_obj, off)
             if not calls:
                 return Answer(SHADOW)
             lamps = tuple(lamp for lamp in lamps if lamp not in shadow)
-        explicit = self._stamp_before_send(calls, lamps, look_obj)
-        turns_off = _calls_turn_off(look_obj, calls)
+        explicit = self._stamp_before_send(calls, lamps, look_obj, off)
+        turns_off = _calls_turn_off(look_obj, calls) or (bool(lamps) and set(lamps) <= set(off))
         try:
             answer = await async_send(self.hass, calls, each, sent_calls)
         finally:
@@ -1119,6 +1136,7 @@ class Lightdesk:
         whole: bool,
         look: str | None,
         look_obj: Look | None = None,
+        off_lamps: tuple[str, ...] = (),
     ) -> list[Call]:
         """Record what would reach the lamps in shadow; give back what may still go to the others. A look that goes
         out whole (a scene, a preset, action calls) cannot leave a lamp out: it is held back for all its lamps, and
@@ -1135,7 +1153,7 @@ class Lightdesk:
             return rest
         self._note(SHADOW, target, would, lamps if whole else shadow, by, None, look)
         explicit = [b for b in _explicit_brightnesses(would) if 1 <= b <= 255]
-        off = _calls_turn_off(look_obj, would)
+        off = _calls_turn_off(look_obj, would) or set(shadow) <= set(off_lamps)
         self._commit_expected_brightness(explicit, off, shadow)
         if automatic:
             for lamp in shadow:
@@ -2354,12 +2372,13 @@ class Lightdesk:
         limit: float = 10,
         step: str | None = None,
         direction: str | None = None,
+        amount: int | None = None,
         look: str | None = None,
         blinks: int = 3,
         period: float = 1.0,
     ) -> str:
         """Queue a command, split by target, and answer with its id; or refuse it with the reason."""
-        if reason := self._command_misfits(action, address, source, step, direction, look):
+        if reason := self._command_misfits(action, address, source, step, direction, look, amount):
             raise Refused(reason)
         return self._queue_command(
             action=action,
@@ -2369,6 +2388,7 @@ class Lightdesk:
             limit=limit,
             step=step,
             direction=direction,
+            amount=amount,
             look=look,
             blinks=blinks,
             period=period,
@@ -2385,6 +2405,7 @@ class Lightdesk:
         limit: float = 10,
         step: str | None = None,
         direction: str | None = None,
+        amount: int | None = None,
         look: str | None = None,
         blinks: int = 3,
         period: float = 1.0,
@@ -2400,17 +2421,22 @@ class Lightdesk:
             deadline=self.hass.loop.time() + limit,
             step=step,
             direction=direction,
+            amount=amount,
             look=look,
             blinks=blinks,
             period=period,
         )
         lamps = self.tables.lamps(address)
+        group = self.tables.groups.get(address)
         toggle: dict[str, bool] = {}
         parts: dict[str, list[str] | tuple[str, ...]] = {}
         if action == "recall" and (entity := entity_of(self.tables.looks[look])):
             parts[target_of(self.hass, entity)] = lamps
         elif action == "recall" and self.tables.looks[look].kind == "actions":
             parts[self._target(self.tables.looks[look], lamps)] = lamps
+        elif group is not None and (action == "toggle" or (action == "step" and amount is not None)):
+            # One part, on the targets of the group and of its lamps together: it may go to the group in one call.
+            parts[" ".join(sorted({target_of(self.hass, entity) for entity in (group, *lamps)}))] = lamps
         else:
             for lamp in lamps:
                 parts.setdefault(target_of(self.hass, lamp), []).append(lamp)
@@ -2421,7 +2447,14 @@ class Lightdesk:
         return command.id
 
     def _command_misfits(
-        self, action: str, address: str, source: str, step: str | None, direction: str | None, look: str | None
+        self,
+        action: str,
+        address: str,
+        source: str,
+        step: str | None,
+        direction: str | None,
+        look: str | None,
+        amount: int | None = None,
     ) -> str | None:
         tables = self.tables
         if action not in ACTIONS:
@@ -2435,6 +2468,8 @@ class Lightdesk:
                 return f"{step!r} is no step"
             if direction not in ("up", "down"):
                 return "a step goes up or down"
+        if amount is not None and action != "step":
+            return "only a step takes an amount"
         if action == "recall":
             return look_misfits(tables, look, address) if look else "a recall names its look"
         return None
@@ -2472,7 +2507,13 @@ class Lightdesk:
         why = None
         free: tuple[str, ...] = ()
         if reason := self._command_misfits(
-            command.action, command.address, command.source, command.step, command.direction, command.look
+            command.action,
+            command.address,
+            command.source,
+            command.step,
+            command.direction,
+            command.look,
+            command.amount,
         ):
             why = reason
         else:
@@ -2507,12 +2548,23 @@ class Lightdesk:
         if command.action == "signal":
             LOGGER.info("%s %s (part for %s)", what, await self._signal(target, command, lamps), target)
             return False
-        if command.action == "step":
+        grouped = False
+        off: tuple[str, ...] = ()
+        reach: dict[str, tuple[str, ...]] = {}  # per group a call names, the lamps the call reaches
+        if command.action == "step" and command.amount is not None:
+            calls, off, reach = self._relative_step(command, lamps, free)
+            grouped = bool(reach)
+        elif command.action == "step":
             calls = self._step(command, lamps)
         elif command.action == "toggle":
             if "lit" not in part.toggle:
                 part.toggle["lit"] = bool(self._lit(free))
-            if part.toggle["lit"]:
+            if group := self._group(command.address, lamps, free):
+                # Home Assistant's own toggle of the group: off where a lamp of it is lit, otherwise on.
+                calls = [("light", "toggle", {}, {"entity_id": [group]})]
+                grouped = True
+                off = lamps if part.toggle["lit"] else ()
+            elif part.toggle["lit"]:
                 lit = self._lit(lamps)
                 calls = [("light", "turn_off", {}, {"entity_id": list(lit)})] if lit else []
             else:
@@ -2555,13 +2607,21 @@ class Lightdesk:
                 f"command {command.id} of {command.source}",
                 False,
                 each=True,
+                whole=grouped,
                 sent_calls=sent_calls,
+                off=off,
             )
             if command.action == "step" and (answer.answer == SHADOW or sent_calls):
                 stepped = (
                     lamps
                     if answer.answer == SHADOW
-                    else tuple(lamp for _, _, _, called in sent_calls if called for lamp in called.get("entity_id", ()))
+                    else tuple(
+                        lamp
+                        for _, _, _, called in sent_calls
+                        if called
+                        for entity in called.get("entity_id", ())
+                        for lamp in reach.get(entity, (entity,))
+                    )
                 )
                 dropped_any = False
                 for lamp in stepped:
@@ -2616,6 +2676,41 @@ class Lightdesk:
             else ("light", "turn_off", {}, {"entity_id": group})
             for level, group in levels.items()
         ]
+
+    def _relative_step(
+        self, command: Command, lamps: tuple[str, ...], free: tuple[str, ...]
+    ) -> tuple[list[Call], tuple[str, ...], dict[str, tuple[str, ...]]]:
+        """The caller's amount as a step from what each light shows, worked out by Home Assistant: to the room's group
+        where it reaches the whole room, otherwise to the lamps by name. Its row says which lamps a step up reaches.
+        Answers the calls, the lamps they switch off, and per group a call names the lamps it reaches."""
+        up = command.direction == "up"
+        reached = tuple(
+            lamp
+            for lamp in (lamps if up and self.tables.steps[command.step].up == "all" else self._lit(lamps))
+            if (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF)
+        )
+        if not reached:
+            return [], (), {}
+        pct = command.amount if up else -command.amount
+        if group := self._group(command.address, reached, free):
+            off = reached if not up and _steps_to_off(self.hass.states.get(group), pct) else ()
+            return [("light", "turn_on", {"brightness_step_pct": pct}, {"entity_id": [group]})], off, {group: reached}
+        off = tuple(lamp for lamp in reached if not up and _steps_to_off(self.hass.states.get(lamp), pct))
+        return [("light", "turn_on", {"brightness_step_pct": pct}, {"entity_id": list(reached)})], off, {}
+
+    def _group(self, address: str, lamps: tuple[str, ...], free: tuple[str, ...]) -> str | None:
+        """The room's group, where a call to `lamps` may go to it in one call: the address is a room that names a group
+        Home Assistant can reach and that holds exactly the room's lamps (its `entity_id` attribute, as a bridge's room
+        and a light group give it), no higher slot holds a lamp of the room, and `lamps` are each lamp of the room that
+        Home Assistant can reach. Otherwise None, and the call goes to the lamps by name."""
+        group = self.tables.groups.get(address)
+        if group is None or not reachable(self.hass, group):
+            return None
+        room = set(self.tables.rooms[address])
+        members = self.hass.states.get(group).attributes.get("entity_id")
+        if not isinstance(members, (list, tuple, set, frozenset)) or set(members) != room or set(free) != room:
+            return None
+        return group if set(lamps) == {lamp for lamp in room if reachable(self.hass, lamp)} else None
 
     async def _signal(self, target: str, command: Command, lamps: tuple[str, ...]) -> str:
         """Blink against what each lamp shows, then give it back what it showed: no wish and no hold. A higher slot
