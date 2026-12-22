@@ -70,6 +70,14 @@ class HoldCase(EngineCase):
         await self.settle()
         return answer["id"]
 
+    def silent(self) -> None:
+        """The lamps take an off and report it only later, when the test says so."""
+
+        async def turn_off(call: ServiceCall) -> None:
+            self.calls.made.append((call.domain, call.service, dict(call.data)))
+
+        self.hass.services.async_register("light", "turn_off", turn_off)
+
     def press(self, control: str, kind: str) -> None:
         self.hass.states.async_set(control, dt_util.utcnow().isoformat(timespec="milliseconds"), {"event_type": kind})
 
@@ -697,6 +705,22 @@ class HandOffPartTests(PartCase):
         await self.app([self.CEILING], "off")
         self.assertEqual(self.holds(), [])
 
+    async def test_the_ceiling_gets_brighter_while_the_corner_fades(self) -> None:
+        """The fade is the corner's, whose off starts a hold: another lamp of the room does not end it."""
+        original = engine_module.HAND_OFF_GRACE
+        engine_module.HAND_OFF_GRACE = 0.2
+        self.addCleanup(setattr, engine_module, "HAND_OFF_GRACE", original)
+        await self.tables(
+            "looks:\n  slow_off:\n    values: {state: off}\n    transition: 0.6\n", lamps="reading_corner"
+        )
+        self.silent()
+        await self.wish(slot="rule", look="slow_off", address="reading_corner", source="dusk_rule")
+        await asyncio.sleep(0.3)
+        await self.app([self.CEILING], "on", brightness=250)
+        await asyncio.sleep(0.3)
+        await self.app(self.CORNER, "off")
+        self.assertEqual(self.holds(), [])
+
     async def test_a_lamp_of_the_part_that_is_away(self) -> None:
         await self.tables(lamps="reading_corner", held="reading_lamp")
         await self.app([self.SHELF], STATE_UNAVAILABLE)
@@ -868,14 +892,6 @@ class ScriptOffTests(HandOffCase):
         self.bridge_sets(STAIRS, "on", brightness=60)
         await self.settle()
 
-    def silent(self) -> None:
-        """The lamps take an off and report it only later, when the test says so."""
-
-        async def turn_off(call: ServiceCall) -> None:
-            self.calls.made.append((call.domain, call.service, dict(call.data)))
-
-        self.hass.services.async_register("light", "turn_off", turn_off)
-
     def offs(self) -> int:
         return sum(action == "turn_off" for _, action, _ in self.calls.take())
 
@@ -973,6 +989,23 @@ class ScriptOffTests(HandOffCase):
                     for wish_id in list(self.desk.wishes):
                         await self.call("release", id=wish_id)
                     await asyncio.sleep(4 * self.GRACE)
+
+    async def test_a_person_lights_one_lamp_during_the_fade_of_both(self) -> None:
+        """That ends the fade of the other one too: the off of both after it is a hand's."""
+        self.silent()
+        for look in ("slow_off", "stairs_fade"):
+            with self.subTest(look):
+                self.bridge_sets(STAIRS, "on", brightness=60)
+                await self.dark(look)
+                await asyncio.sleep(1.2 * self.GRACE)
+                self.bridge_sets(STAIRS[:1], "on", brightness=200)
+                await self.settle()
+                self.bridge_sets(STAIRS, "off")
+                await self.settle()
+                self.assertIsNotNone(self.hold())
+                for wish_id in list(self.desk.wishes):
+                    await self.call("release", id=wish_id)
+                await asyncio.sleep(4 * self.GRACE)
 
     async def test_a_fade_the_bridge_refuses(self) -> None:
         """The stairs stay lit and the wish ends: an app's off after the grace of the call is a hand's."""

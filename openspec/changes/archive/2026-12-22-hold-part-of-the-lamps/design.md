@@ -54,8 +54,9 @@
   lamps by the looks that use the same action, and would take an app's off in another room for its own. For the same
   reason a light call of its own counts for the lamps it names and for no look's; one that names none counts for none.
 - **A fade** reports off at its end, so the 10 seconds count from there. The engine's next call that does not switch
-  the lamp off ends the fade. So does a lamp that comes on or gets brighter, which no fade to off does by itself, and a
-  refused call: an off after that is a hand's. A call without an answer may have reached the lamps: its fade stands.
+  the lamp off ends the fade, and so does a refused call. One of the lamps whose off starts the hold that comes on or
+  gets brighter, which no fade to off does by itself, ends the fades of all of them; another lamp of the room ends none.
+  An off after that is a hand's. A call without an answer may have reached the lamps: its fade stands.
 - **A person's call** of the same script has a user and stays a person's.
 - **Not covered:** a script that switches a lamp off otherwise (`light.toggle`, a brightness of 0, a REST command of its
   own), and one whose off names no lamp the engine can work out (`entity_id: all`, a label, a floor). The engine keeps

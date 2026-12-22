@@ -2309,16 +2309,14 @@ class Lightdesk:
             and not new.attributes.get(ATTR_RESTORED)
         ):
             booting = self.booting.get(lamp, -math.inf) >= self.hass.loop.time()
+            hand_off = self.tables.hand_offs.get(room)
+            off_starts = (self.tables.lamps(hand_off.lamps) or ()) if hand_off is not None else ()
             if new.state == STATE_ON:
-                if old.state == STATE_OFF or _brighter(old, new):
-                    self.fades.pop(lamp, None)  # lit during its fade to off: an off after that is not the fade's
+                if lamp in off_starts and (old.state == STATE_OFF or _brighter(old, new)):
+                    for other in off_starts:  # lit during their fade to off: their off after that is not the fade's
+                        self.fades.pop(other, None)
                 self._check_outside_brightness(lamp, old, new)
-            elif (
-                new.state == STATE_OFF
-                and old.state == STATE_ON
-                and (hand_off := self.tables.hand_offs.get(room)) is not None
-                and lamp in (self.tables.lamps(hand_off.lamps) or ())
-            ):
+            elif new.state == STATE_OFF and old.state == STATE_ON and lamp in off_starts:
                 self._check_hand_off(hand_off, new)
             if (
                 lamp not in self.sending

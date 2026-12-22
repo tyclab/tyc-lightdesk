@@ -87,9 +87,9 @@ Met by: whoever writes a home's tables; a person at home.
 ### Requirement: A fade to off is the engine's until it ends
 
 For an off of the engine or of a look's script with a transition, the lamps' report at its end SHALL start no `hand_off`
-hold. The transition SHALL no longer count once a lamp of it comes on or gets brighter, or its call is refused; it need
-not count where a script sends the off after 256 further calls of the engine. A rule's own off SHALL count from its call,
-whatever its transition.
+hold. The transition SHALL no longer count once one of the lamps whose off starts the hold comes on or gets brighter, or
+its call is refused; it need not count where a script sends the off after 256 further calls of the engine. A rule's own
+off SHALL count from its call, whatever its transition.
 
 Met by: whoever writes a home's tables; a person at home.
 
@@ -101,8 +101,15 @@ Met by: whoever writes a home's tables; a person at home.
 
 #### Scenario: A person lights the stairs during the fade
 
-- **WHEN** a person lights the stairs or turns them up while they fade, and switches them off before the fade would end
+- **WHEN** a person lights the stairs or one of their lamps, or turns it up, while they fade, and switches them off
+  before the fade would end
 - **THEN** the hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: Another lamp of the room gets brighter during the fade
+
+- **WHEN** the library's corner, whose off starts the hold, fades to off, and the ceiling gets brighter meanwhile
+- **THEN** no hold starts at the fade's end
 - Proof: `tests/test_holds.py`.
 
 #### Scenario: A fade that is refused

@@ -442,9 +442,10 @@ that holds them, their device or their area. It does not know `entity_id: all`, 
 that calls `light.toggle` or sets a brightness of 0: there the lamps' report may start a hold.
 
 For an off of the engine or of a look's script with a `transition`, the 10 seconds count from the end of the
-transition, or from the engine's next call that lights the lamp. Once the lamp comes on or gets brighter, or where the
-call is refused, they count from the call, as they always do for a rule's own off. So they do for an off that a script
-sends after 256 further calls of the engine: by then the engine no longer knows the script for its own.
+transition, or from the engine's next call that lights the lamp. Once one of the lamps whose off starts the hold comes
+on or gets brighter, or where the call is refused, they count from the call, as they always do for a rule's own off. So
+they do for an off that a script sends after 256 further calls of the engine: by then the engine no longer knows the
+script for its own.
 
 A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
 reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as
