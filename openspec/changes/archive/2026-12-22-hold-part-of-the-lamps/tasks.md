@@ -24,4 +24,4 @@
 - [x] 4.1 The README, `services.yaml` and the example home say what changed.
 - [x] 4.2 Run `ruff check .`, `ruff format --check .`, `openspec validate --all --strict` and the full offline suite on
       Home Assistant 2026.12.2 and 2026.12.3.
-- [ ] 4.3 Version `0.3.0` in `manifest.json` and `README.md`.
+- [x] 4.3 Version `0.3.0` in `manifest.json` and `README.md`.
