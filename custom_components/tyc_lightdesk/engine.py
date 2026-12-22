@@ -1308,9 +1308,12 @@ class Lightdesk:
                 else:
                     self.sending.pop(lamp, None)
         if answer.answer == REFUSED:
-            for *_, called in (call for call in calls if call not in sent_calls):
+            for domain, action, _, called in (call for call in calls if call not in sent_calls):
                 ids = (called or {}).get("entity_id", [])
-                for lamp in self._expand_entities([ids] if isinstance(ids, str) else ids):
+                ids = [ids] if isinstance(ids, str) else list(ids)
+                if (domain, action) == ("light", "turn_off") and set(called or ()) != {"entity_id"}:
+                    ids += lamps  # it names them by their area or device
+                for lamp in self._expand_entities(ids):
                     self.fades.pop(lamp, None)
         # A call that was refused or got no answer may have changed the lamps all the same.
         if explicit or answer.answer != REFUSED:

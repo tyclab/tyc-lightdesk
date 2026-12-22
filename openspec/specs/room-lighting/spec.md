@@ -1082,8 +1082,8 @@ Met by: whoever writes a home's tables; a person at home.
 
 #### Scenario: A fade that is refused
 
-- **WHEN** the bridge refuses the fade, the look's wish ends, and an app switches the stairs off before the fade would
-  have ended
+- **WHEN** the bridge refuses the fade, whether its call names the lamps, their area or their devices, the look's wish
+  ends, and an app switches the stairs off before the fade would have ended
 - **THEN** the hold starts
 - Proof: `tests/test_holds.py`.
 

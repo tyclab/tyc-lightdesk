@@ -9,10 +9,14 @@ the library's remote, which reaches Home Assistant only, so that the engine send
 from __future__ import annotations
 
 import asyncio
+import json
 
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Context, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
@@ -846,6 +850,8 @@ class ScriptOffTests(HandOffCase):
     lamps report without the call's context, as a bridge's do."""
 
     GRACE = 0.2
+    AREA = {"area_id": "{{ area_id('light.stairs_upper') }}"}
+    DEVICE = {"device_id": "{{ ['light.stairs_upper', 'light.stairs_lower'] | map('device_id') | list }}"}
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
@@ -872,6 +878,11 @@ class ScriptOffTests(HandOffCase):
             "stairs_fade": started.format(name="stairs_fade"),
             "stairs_wave": "      - action: rest_command.atelier_board\n",
         }
+        for name, target in (("fade_area", self.AREA), ("fade_device", self.DEVICE)):
+            looks[name] = (
+                f"      - action: light.turn_off\n        target: {json.dumps(target)}\n"
+                f"        data: {{transition: {3 * self.GRACE}}}\n"
+            )
         (self.config_dir / "lightdesk" / "more.yaml").write_text(
             "looks:\n"
             + "".join(f"  {name}:\n    lamps: stairs\n    actions:\n{calls}" for name, calls in looks.items())
@@ -934,6 +945,18 @@ class ScriptOffTests(HandOffCase):
             {"light.stairs": ["light.stairs_top", "light.stairs_foot"]}
             | {"light.stairs_top": {upper}, "light.stairs_foot": {lower}}
         )
+
+    async def place(self) -> None:
+        """The stairs' lamps are devices of an area of their own."""
+        await self.add_targets()
+        entities, devices = er.async_get(self.hass), dr.async_get(self.hass)
+        area = ar.async_get(self.hass).async_create("Upper Stairwell")
+        for lamp in STAIRS:
+            entry_id = entities.async_get(lamp).config_entry_id
+            device = devices.async_get_or_create(config_entry_id=entry_id, identifiers={("zha", lamp)})
+            devices.async_update_device(device.id, area_id=area.id)
+            entities.async_update_entity(lamp, device_id=device.id)
+        await self.settle()
 
     async def fade(self, look: str) -> None:
         """The lamps report off at the end of the fade, later than the grace after the call; once the fade and its
@@ -1007,16 +1030,27 @@ class ScriptOffTests(HandOffCase):
                     await self.call("release", id=wish_id)
                 await asyncio.sleep(4 * self.GRACE)
 
-    async def test_a_fade_the_bridge_refuses(self) -> None:
+    async def refused_fade(self, look: str, calls: int) -> None:
         """The stairs stay lit and the wish ends: an app's off after the grace of the call is a hand's."""
-        self.calls.refuse("light", "turn_off", 2)
-        await self.dark("slow_off")
-        self.assertEqual(self.offs(), 2)
+        self.calls.refuse("light", "turn_off", calls)
+        await self.dark(look)
+        self.assertEqual(self.offs(), calls)
         await self.call("release", id=next(iter(self.desk.wishes)))
         await asyncio.sleep(1.2 * self.GRACE)
         self.bridge_sets(STAIRS, "off")
         await self.settle()
         self.assertIsNotNone(self.hold())
+
+    async def test_a_fade_the_bridge_refuses(self) -> None:
+        await self.refused_fade("slow_off", 2)
+
+    async def test_a_refused_fade_of_the_lamps_area(self) -> None:
+        await self.place()
+        await self.refused_fade("fade_area", 1)
+
+    async def test_a_refused_fade_of_the_lamps_devices(self) -> None:
+        await self.place()
+        await self.refused_fade("fade_device", 1)
 
     async def test_a_fade_before_a_call_that_is_refused(self) -> None:
         """The look's second call is refused, but its first one fades the stairs to off."""
