@@ -853,7 +853,15 @@ class ScriptOffTests(HandOffCase):
             + "".join(f"  {name}:\n    lamps: stairs\n    actions:\n{calls}" for name, calls in looks.items())
             + "  board_dark:\n    lamps: board\n    actions:\n      - action: rest_command.atelier_board\n"
             "        data: {body: '{\"on\": false}'}\n"
-            + f"  slow_off:\n    values: {{state: off}}\n    transition: {3 * self.GRACE}\n",
+            + f"  slow_off:\n    values: {{state: off}}\n    transition: {3 * self.GRACE}\n"
+            "  stairs_off_call:\n    lamps: stairs\n    actions:\n      - action: light.turn_off\n"
+            "        target: {entity_id: light.stairs}\n"
+            "  library_lit_off:\n    lamps: library\n    actions:\n      - action: light.turn_off\n"
+            "        target:\n          entity_id: >-\n"
+            "            {{ ['light.library_ceiling'] | select('is_state', 'on') | list }}\n"
+            "  fade_and_board:\n    lamps: stairs\n    actions:\n      - action: light.turn_off\n"
+            f"        target: {{entity_id: light.stairs}}\n        data: {{transition: {3 * self.GRACE}}}\n"
+            "      - action: rest_command.atelier_board\n",
             encoding="utf-8",
         )
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
@@ -888,6 +896,28 @@ class ScriptOffTests(HandOffCase):
         self.assertEqual(self.offs(), 1)
         self.assertEqual([self.hass.states.get(lamp).state for lamp in STAIRS], ["off", "off"])
         self.assertIsNone(self.hold())
+
+    async def dark_through(self, groups: dict) -> None:
+        """The script's off names a group whose members Home Assistant gives like this."""
+        for group, members in groups.items():
+            self.hass.states.async_set(group, "on", {"entity_id": members})
+        self.silent()
+        await self.dark("stairs_dark")
+        self.assertEqual(self.offs(), 1)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+    async def test_an_off_of_a_bridges_room(self) -> None:
+        """A bridge's room names its lamps as a set."""
+        await self.dark_through({"light.stairs": set(STAIRS)})
+
+    async def test_an_off_of_a_group_of_bridges_rooms(self) -> None:
+        upper, lower = STAIRS
+        await self.dark_through(
+            {"light.stairs": ["light.stairs_top", "light.stairs_foot"]}
+            | {"light.stairs_top": {upper}, "light.stairs_foot": {lower}}
+        )
 
     async def fade(self, look: str) -> None:
         """The lamps report off at the end of the fade, later than the grace after the call; once the fade and its

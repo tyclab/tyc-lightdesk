@@ -2095,7 +2095,7 @@ class Lightdesk:
             expanded.append(entity_id)
             if (state := self.hass.states.get(entity_id)) is not None:
                 members = state.attributes.get("entity_id")
-                if isinstance(members, (list, tuple)):
+                if isinstance(members, (list, tuple, set, frozenset)):  # a bridge's room gives a set
                     for member in members:
                         if isinstance(member, str) and member not in seen:
                             stack.append(member)

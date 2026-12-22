@@ -1033,6 +1033,12 @@ Met by: whoever writes a home's tables; a person at home.
 - **THEN** no hold starts, and an app's off after that takes one
 - Proof: `tests/test_holds.py`.
 
+#### Scenario: A script that switches a bridge's room off
+
+- **WHEN** a look's script switches off a bridge's room over the stairs, or a light group of such rooms
+- **THEN** no hold starts
+- Proof: `tests/test_holds.py`.
+
 #### Scenario: A person starts the script
 
 - **WHEN** a person starts the same script
