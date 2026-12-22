@@ -70,4 +70,5 @@
 - **A level owed beneath it:** a kept level goes out after the winner's look. Where that look went out once and is not
   sent again, the lamp does not count as showing it, and the level goes out all the same, also where the look set one
   of its own: that is what the wish above it kept. A level owed from before such a look is over once the look went out,
-  for every lamp it counts for.
+  for every lamp it counts for. So is one owed to a lamp that is dark when its turn comes, as after any look, unless a
+  picture a stream kept lights the lamp first.

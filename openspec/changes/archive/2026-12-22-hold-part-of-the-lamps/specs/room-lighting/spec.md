@@ -145,6 +145,13 @@ Met by: a home's rules; a person at home.
 - **THEN** the shelf gets no level at the stream's end
 - Proof: `tests/test_streams.py`.
 
+#### Scenario: A lamp switched off before its level comes back
+
+- **WHEN** such a look went out, a hand that keeps the levels raises the library, a person switches the shelf off, the
+  hand lets go, and the person lights the shelf again
+- **THEN** the shelf keeps the level the person lights it at
+- Proof: `tests/test_streams.py`.
+
 #### Scenario: A scene a hand kept waiting
 
 - **WHEN** a hand holds the reading lamp while a rule wishes such a scene, and lets go

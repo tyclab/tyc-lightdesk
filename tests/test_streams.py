@@ -727,6 +727,60 @@ class OnceTests(StreamCase):
         self.assertEqual(self.calls.take(), [])
         self.assertEqual(self.desk.levels, {})
 
+    async def test_a_kept_level_of_a_lamp_a_person_switched_off(self) -> None:
+        """The shelf is dark at the hand's end: what it was owed is over. It keeps the level a person lights it at."""
+        await self.once()
+        hand = await self.kept()
+        self.hass.states.async_set(SHELF, "off")
+        await self.settle()
+        await self.call("release", id=hand)
+        await self.settle()
+        await self.call("command", action="recall", look="off", address="library", source="wall_dimmer")
+        await self.settle()
+        self.calls.take()
+        self.hass.states.async_set(SHELF, "on", {"brightness": 33})
+        await self.settle()
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+        self.assertEqual(self.level(), 33)
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_kept_level_of_a_lamp_that_comes_back_dark(self) -> None:
+        """What it was owed is over in the store too."""
+        await self.once()
+        hand = await self.kept()
+        self.hass.states.async_set(SHELF, STATE_UNAVAILABLE)
+        await self.settle()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(list(self.desk.levels), [SHELF])
+        self.hass.states.async_set(SHELF, "off")
+        await self.settle()
+        self.assertEqual(self.desk.levels, {})
+        await self.kill_and_start()
+        await self.add_targets()
+        self.lamps("on", brightness=33)
+        self.looks()
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_kept_level_under_a_kept_picture(self) -> None:
+        """A stream darkens the library before it got its own level back, and kept the picture of the hand's: at its
+        end each lamp gets that picture, and then its own level."""
+        await self.once()
+        hand = await self.kept()
+        self.calls.refuse("light", "turn_on", len(LIBRARY))
+        await self.call("release", id=hand)
+        await self.settle()
+        await self.reserve(darken="library", keep=True)
+        await self.answer(armed=True)
+        self.assertEqual([self.hass.states.get(lamp).state for lamp in LIBRARY[:2]], ["off", "off"])
+        for key in list(self.desk.failures):
+            self.desk._clear_failure(key)
+        await self.answer(armed=False, restore=True)
+        self.assertEqual([self.level(lamp) for lamp in LIBRARY[:2]], [90, 90])
+
     async def test_a_change_from_outside_before_its_retry(self) -> None:
         """The scene is refused beside the stream and a person sets the ceiling: the stream's end does not send the
         scene over that."""

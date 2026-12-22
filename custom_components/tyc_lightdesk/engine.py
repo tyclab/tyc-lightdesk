@@ -1044,6 +1044,10 @@ class Lightdesk:
                 return
             state = self.hass.states.get(lamp)
             if state is None or state.state != STATE_ON:
+                # Beneath a look that is not sent again a dark lamp is owed nothing, unless a kept picture lights it.
+                dark = state is not None and state.state == STATE_OFF and self.shown.get(lamp) != winner.id
+                if dark and lamp not in self.pictures and self._consume_level(lamp, shadow=in_shadow):
+                    self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
                 return
         self.level_queued.add(lamp)
         self._put(target_of(self.hass, lamp), LevelSend(lamp))
