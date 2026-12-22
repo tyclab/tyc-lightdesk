@@ -29,6 +29,10 @@ repair issue under Settings > System > Repairs. Correct the tables and restart.
 After a change to the tables, an administrator calls the action `tyc_lightdesk.reload`: no restart is needed. The
 action takes no data.
 
+To update, copy the folder of the new release over the old one and restart Home Assistant. Update from `0.2.3` while no
+stream runs: a look that goes out whole with `again: false`, handed in beside a running stream, goes out once more when
+that stream ends, since `0.2.3` did not count it as sent for the stream's lamps.
+
 ## Tables
 
 The engine reads every `*.yaml` file directly in its folder, in name order. Each file holds one or more of eight
@@ -391,8 +395,8 @@ of what a lamp showed already: what the lamps showed before the press confirms n
 until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
 hold is a wish of the row's source in the row's slot, for the row's look on the row's lamps; the lamps that reported
 it count as showing it where the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm
-in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload that changes
-the row meanwhile ends the wait.
+in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload meanwhile ends
+the wait: such a press takes no hold.
 
 A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
 that lights its lamps.
@@ -432,11 +436,14 @@ rooms:
 No hand's off is one that an automation's context names, unless a person called it, nor one that comes within 10 seconds
 of an off call by the engine, by a rule or, in shadow, one the engine would have made. A `light.turn_off` that a look's
 script sends is the engine's own too, at once or minutes later, however the look starts the script; a person's own call
-of the same script stays a person's.
+of the same script stays a person's. The engine knows such an off where it names the lamps, a group or a bridge's room
+that holds them, their device or their area. It does not know `entity_id: all`, `label_id` or `floor_id`, nor a script
+that calls `light.toggle` or sets a brightness of 0: there the lamps' report may start a hold.
 
 For an off of the engine or of a look's script with a `transition`, the 10 seconds count from the end of the
 transition, or from the engine's next call that lights the lamp. Once the lamp comes on or gets brighter, or where the
-call is refused, they count from the call, as they always do for a rule's own off.
+call is refused, they count from the call, as they always do for a rule's own off. So they do for an off that a script
+sends after 256 further calls of the engine: by then the engine no longer knows the script for its own.
 
 A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
 reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as

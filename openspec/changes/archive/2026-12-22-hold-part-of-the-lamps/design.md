@@ -57,8 +57,10 @@
   the lamp off ends the fade. So does a lamp that comes on or gets brighter, which no fade to off does by itself, and a
   refused call: an off after that is a hand's. A call without an answer may have reached the lamps: its fade stands.
 - **A person's call** of the same script has a user and stays a person's.
-- **Not covered:** a script that switches a lamp off otherwise: `light.toggle`, a brightness of 0, a REST command of
-  its own.
+- **Not covered:** a script that switches a lamp off otherwise (`light.toggle`, a brightness of 0, a REST command of its
+  own), and one whose off names no lamp the engine can work out (`entity_id: all`, a label, a floor). The engine keeps
+  the contexts of its last 256 calls: an off that a script sends later still counts as a rule's does, without its
+  transition. A script's off that a bridge refuses still counts, since only the script learns of it.
 
 ### 6. Out whole is out for all
 
