@@ -394,11 +394,12 @@ other look, the hold starts. Where the bridge carries the press out, only a repo
 of what a lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits
 until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
 lamp that stays silent then, such as one that follows another box's stream, does not undo the press: after the 5
-seconds the hold starts if at least one lamp did what the row causes and none changed again since. A
-hold is a wish of the row's source in the row's slot, for the row's look on the row's lamps; the lamps that reported
-it count as showing it where the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm
-in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload meanwhile ends
-the wait: such a press takes no hold.
+seconds the hold starts if at least one lamp shows what the row causes and nobody turned a lamp to something else
+since. In a room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait does not know a look's
+`transition`: keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's source in the row's
+slot, for the row's look on the row's lamps; the lamps that reported it count as showing it where the hold wins on
+them, so nothing is sent to them. A press that the lamps do not confirm in time, such as a short press with which the
+bridge steps to its next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no hold.
 
 A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
 that lights its lamps.
@@ -492,11 +493,11 @@ data:
 - `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
   may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
   reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
-  on it at the reserve wins again, or has ended since with a look that may not go again and nothing else wins: such a
-  wish leaves its lamps as they are when it ends. Where that wish's look goes out whole to other lamps, the picture follows it; a
-  picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a refused
-  picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are stored
-  until then. `restore: false` declines them.
+  on it at the reserve wins again. It gets the picture back too where that wish ended meanwhile, its look may not go
+  again and nothing came for the lamp since: no wish, no command, no off at a control, and it is still dark. Where
+  that wish's look goes out whole to other lamps, the picture follows it; a picture the lamp refuses gives way to that
+  look. Where that look may not go again, or nothing wins, a refused picture is tried again as a look is, and an
+  unavailable lamp gets it when it comes back; the pictures are stored until then. `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.
 - No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
   for each wish which lamps wait for the stream and why.

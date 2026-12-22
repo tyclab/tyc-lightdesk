@@ -30,8 +30,9 @@ A home whose rules leave the end of a hand's hold to the engine needs five thing
   transition, the time in which its report is the engine's counts from the end of the transition.
 - A look that may not go again and went out whole counts as sent for all its lamps, those of a stream included.
 - A press the engine carried out takes its hold after the 5 seconds where some lamps stayed silent, unless none
-  reported or one changed again. A press the control's bridge carries out still needs every lamp.
-- The end of a wish whose look may not go again leaves the picture a stream keeps of its lamps.
+  reported or someone turned one to something else. A press the control's bridge carries out still needs every lamp.
+- The end of a wish whose look may not go again leaves the picture a stream keeps of its lamps, unless a wish, a
+  command or an off by hand came for them during the stream.
 - **Visible change:** where a wish kept a lamp's level over such a look that sets no level of its own, the lamp gets it
   back at once after the hand or the show, not with the next look.
 - Release `0.3.0`.

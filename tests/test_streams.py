@@ -605,6 +605,49 @@ class OnceTests(StreamCase):
                     await self.answer(armed=False)
                     self.assertEqual(self.calls.take(), back)
 
+    async def test_the_picture_is_not_given_back_over_something_newer(self) -> None:
+        """As above, and before the show ends someone or something else had the darkened lamps."""
+
+        async def wish(slot: str, look: str, source: str) -> None:
+            await self.call("release", id=await self.wish(slot=slot, look=look, address="library", source=source))
+
+        async def lit() -> None:
+            self.hass.states.async_set(LIBRARY[0], "on", {"brightness": 33})
+
+        newer = {
+            "a hand's off over the show": lambda: wish("hand", "off", "library_remote"),
+            "a hand's off beneath the show": lambda: wish("hand", "off", "wall_dimmer"),
+            "Away's off": lambda: wish("away", "off", "away_mode"),
+            "a later look": lambda: wish("rule", "library_low_once", "stairs_motion"),
+            "an off without a hold": lambda: self.call(
+                "command", action="recall", look="off", address="library", source="library_remote"
+            ),
+            "the ceiling lit by a person": lit,
+        }
+        for what, happens in newer.items():
+            for again in (False, True):
+                with self.subTest(what, restart=again):
+                    rule = await self.wish(slot="rule", look="library_once", address="library", source="dusk_rule")
+                    for lamp in LIBRARY:
+                        self.hass.states.async_set(lamp, "on", {"brightness": 100})
+                    await self.reserve(darken="library", keep=True)
+                    await self.answer(armed=True)
+                    await self.call("release", id=rule)
+                    await self.settle()
+                    await happens()
+                    await self.settle()
+                    before = [self.hass.states.get(lamp) for lamp in LIBRARY[:2]]
+                    if again:
+                        await self.restart()
+                        for state in before:
+                            self.hass.states.async_set(state.entity_id, state.state, state.attributes)
+                    self.calls.take()
+                    await self.answer(armed=False)
+                    dark = LIBRARY[1:2] if happens is lit else []
+                    self.assertEqual(
+                        [call[2]["entity_id"] for call in self.calls.take()], [[lamp] for lamp in dark], before
+                    )
+
     async def test_the_end_of_a_hold(self) -> None:
         await self.once()
         self.calls.take()

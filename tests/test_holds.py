@@ -251,6 +251,38 @@ class PressTests(HoldCase):
         await self.settle()
         self.assertEqual((self.sources(), self.calls.take()), (set(), []))
 
+    async def test_a_press_the_engine_carries_out_and_a_silent_lamp_turned_up(self) -> None:
+        """Someone turns the shelf up while the hold waits for it: it is not silent, and the hold does not take it."""
+        await self.off_by_the_remote(silent=["light.library_shelf"])
+        self.bridge_sets(["light.library_shelf"], "on", brightness=250)
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual((self.sources(), self.calls.take()), (set(), []))
+
+    async def test_a_press_the_engine_carries_out_beside_a_stream_s_lamp(self) -> None:
+        """What a stream does to the shelf is nobody's wish: the hold starts."""
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=True)
+        await self.off_by_the_remote(silent=["light.library_shelf"])
+        self.bridge_sets(["light.library_shelf"], "on", brightness=250)
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.sources(), {"library_remote"})
+
+    async def test_a_press_in_a_room_in_shadow(self) -> None:
+        """Nothing goes out in shadow: a ceiling that was dark before the press confirms nothing."""
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "off" if lamp == "light.library_ceiling" else "on")
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        rooms.write_text(rooms.read_text().replace("  library:\n", "  library:\n    shadow: true\n", 1))
+        await self.hass.services.async_call("tyc_lightdesk", "reload", blocking=True)
+        await self.settle()
+        self.press(REMOTE, "off")
+        await self.settle()
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual((self.sources(), self.calls.take()), (set(), []))
+
     async def test_a_press_the_engine_carries_out_that_no_lamp_reports(self) -> None:
         await self.off_by_the_remote(silent=LIBRARY)
         await asyncio.sleep(0.4)

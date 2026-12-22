@@ -256,7 +256,7 @@ Met by: a person at home.
 
 - **WHEN** the remote switches the lit library off and the shelf goes on reporting on
 - **THEN** the hold starts when the wait for the report is over, and the shelf gets its off again; if someone lights the
-  ceiling meanwhile, or no lamp reports off, no hold starts
+  ceiling or turns the shelf up meanwhile, or no lamp reports off, no hold starts
 - Proof: `tests/test_holds.py`.
 
 #### Scenario: Home Assistant starts
@@ -270,7 +270,7 @@ Met by: a person at home.
 A reservation MAY ask that the lamps outside it that it darkens show again at its release what they showed before.
 The engine SHALL keep that picture in its own store across scene reloads, and a re-arm from `keep: false` to
 `keep: true` SHALL not take the earlier arm's darkness as that picture. The end of a wish whose look may not go again
-SHALL leave the picture in place, as it leaves the lamps, while nothing else wins on the lamp.
+SHALL leave the picture in place, as it leaves the lamps, unless something newer came for the lamp.
 
 Met by: a person at home.
 
@@ -284,7 +284,8 @@ Met by: a person at home.
 
 - **WHEN** a wish lit the library with a look that may not go again, a show over the shelf darkens the rest with its
   picture kept, the wish ends and then the show, also with a restart in between
-- **THEN** the darkened lamps show again what they showed; after the end of a wish whose look may go again they stay dark
+- **THEN** the darkened lamps show again what they showed; after the end of a wish whose look may go again they stay
+  dark, and so they do where a wish, a command or an off by hand came for them during the show
 - Proof: `tests/test_streams.py`.
 
 #### Scenario: A wish wins on a darkened lamp meanwhile

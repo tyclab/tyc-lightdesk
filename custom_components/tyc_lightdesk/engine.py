@@ -696,6 +696,8 @@ class Lightdesk:
         """The lamps changed after a look or a picture for them did not go out: it is not sent over that change. Its
         lamps count as showing it, as when the change had come after it went out. `state`: what a lamp reported; None
         for a command the engine carried out."""
+        if state is None:
+            self._outdate(lamps)
         dropped = False
         for key, failure in list(self.failures.items()):
             holder, _ = key
@@ -811,6 +813,7 @@ class Lightdesk:
                 old.live_kept = {lamp for lamp in old.live_kept if lamp not in lamps}
             ended.append(old)
         self.wishes[wish.id] = wish
+        self._outdate(self.tables.lamps(address) or ())
         for lamp in self.tables.lamps(address) or ():
             self._clear_failure(("level", lamp))
         # Lamps that show its look already count as shown, where it wins on them.
@@ -1827,19 +1830,35 @@ class Lightdesk:
         return {"result": "released"}
 
     @callback
+    def _outdate(self, lamps: tuple[str, ...]) -> None:
+        """A wish, a command or an off by hand came for these lamps after a stream kept their picture: the picture
+        no longer outlives the wish it was made under."""
+        kept = [
+            reservation.picture[lamp]
+            for reservation in self.reservations.values()
+            for lamp in lamps
+            if reservation.picture.get(lamp, {}).get("once", False)
+        ]
+        for picture in kept:
+            picture["once"] = False
+        if kept:
+            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    @callback
     def _let_go(self, reservation: Reservation, restore: bool) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
         lamp is still dark by it and the wish that won on it at the reserve wins again, or that wish ended, its look was
-        not to be sent again and nothing wins. Where that wish's look goes out whole to other lamps of it, the picture
-        follows that look."""
+        not to be sent again and nothing came for the lamp since. Where that wish's look goes out whole to other lamps
+        of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
         for lamp, kept in reservation.picture.items() if restore else ():
             after = self.decision.winners.get(lamp)
-            over = after is None and kept.get("once", False) and kept["winner"] not in self.wishes
+            lit = (state := self.hass.states.get(lamp)) is not None and state.state == STATE_ON
+            over = after is None and kept.get("once", False) and kept["winner"] not in self.wishes and not lit
             if self.shown.get(lamp) != reservation.id or not (after == kept["winner"] or over):
                 continue
             if after is not None and after not in self.wishes:
@@ -2601,26 +2620,48 @@ class Lightdesk:
         takes one, once the lamps' report confirms it."""
         LOGGER.info("Press of %s%s", row.name, ", asked from elsewhere" if asked else "")
         hold = row if row.presence is not None else None
+        if self._wanted(row) == STATE_OFF:
+            self._outdate(self.tables.lamps(row.lamps) or ())
         if asked or row.by == "engine":
             self._queue_command(action="recall", address=row.lamps, source=row.source, look=row.look, press=hold)
         elif hold is not None:
             self._await_report(row, sent=False)
+
+    def _wanted(self, row: Control) -> str:
+        """What the row's lamps report once it is carried out: a look that is not of values lights them."""
+        look = self.tables.looks[row.look]
+        return STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
 
     @callback
     def _await_report(self, row: Control, sent: bool) -> None:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
         engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
         box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
-        only a report after the press does. A row's look that is not of values lights its lamps."""
+        only a report after the press does."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
             return
         lamps = self.tables.lamps(row.lamps)
-        look = self.tables.looks[row.look]
-        wanted = STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
+        wanted = self._wanted(row)
         done: set[str] = set()
         changed: set[str] = set()
+
+        @callback
+        def moved(event: Event[EventStateChangedData]) -> None:
+            """A lamp that turns to something else than the row's is not silent: someone wants it so. What a stream does
+            to its own lamp is nobody's wish."""
+            old, new = event.data["old_state"], event.data["new_state"]
+            if (
+                old is not None
+                and new is not None
+                and old.state in (STATE_ON, STATE_OFF)
+                and new.state in (STATE_ON, STATE_OFF)
+                and new.state != wanted
+                and not isinstance(self.winner(new.entity_id), Reservation)
+            ):
+                changed.add(new.entity_id)
+            report()
 
         @callback
         def report(*_: Any) -> None:
@@ -2647,15 +2688,16 @@ class Lightdesk:
 
         @callback
         def expired(_now: datetime) -> None:
-            # A lamp that did it and changed again got something newer than the press.
-            if sent and done and not changed:
+            # A lamp that did it and changed again got something newer than the press. In shadow nothing was sent.
+            shaded = any(self.tables.room_of(lamp) in self.tables.shadow for lamp in lamps)
+            if sent and done and not changed and not shaded:
                 confirmed()
                 return
             self._stop_waiting(row.name)
             LOGGER.info("Press of %s not confirmed by its lamps within %g s: no hold", row.name, CONFIRM)
 
         self.waiting[row.name] = [
-            async_track_state_change_event(self.hass, lamps, report),
+            async_track_state_change_event(self.hass, lamps, moved),
             async_track_state_report_event(self.hass, lamps, report),
             async_call_later(self.hass, CONFIRM, expired),
         ]
