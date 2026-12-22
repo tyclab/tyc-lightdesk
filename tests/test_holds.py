@@ -941,6 +941,61 @@ class ScriptOffTests(HandOffCase):
     async def test_a_look_that_fades_to_off(self) -> None:
         await self.fade("slow_off")
 
+    async def test_a_fade_whose_lamps_report_each_step(self) -> None:
+        """Levels that fall are the fade's own reports."""
+        self.silent()
+        await self.dark("slow_off")
+        for brightness in (40, 20):
+            await asyncio.sleep(1.4 * self.GRACE)
+            self.bridge_sets(STAIRS, "on", brightness=brightness)
+        await self.settle()
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+    async def test_a_person_lights_the_stairs_during_a_fade(self) -> None:
+        """That ends the fade: the off after it is a hand's, although the fade would still go on."""
+        self.silent()
+        for look in ("slow_off", "stairs_fade"):
+            for shown in ("off", "on"):
+                with self.subTest(look=look, shown_during_the_fade=shown):
+                    self.bridge_sets(STAIRS, "on", brightness=60)
+                    await self.dark(look)
+                    if shown == "off":
+                        self.bridge_sets(STAIRS, "off")
+                    await asyncio.sleep(1.2 * self.GRACE)
+                    self.assertIsNone(self.hold())
+                    self.bridge_sets(STAIRS, "on", brightness=200)
+                    await self.settle()
+                    self.bridge_sets(STAIRS, "off")
+                    await self.settle()
+                    self.assertIsNotNone(self.hold())
+                    for wish_id in list(self.desk.wishes):
+                        await self.call("release", id=wish_id)
+                    await asyncio.sleep(4 * self.GRACE)
+
+    async def test_a_fade_the_bridge_refuses(self) -> None:
+        """The stairs stay lit and the wish ends: an app's off after the grace of the call is a hand's."""
+        self.calls.refuse("light", "turn_off", 2)
+        await self.dark("slow_off")
+        self.assertEqual(self.offs(), 2)
+        await self.call("release", id=next(iter(self.desk.wishes)))
+        await asyncio.sleep(1.2 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_a_fade_before_a_call_that_is_refused(self) -> None:
+        """The look's second call is refused, but its first one fades the stairs to off."""
+        self.silent()
+        self.calls.refuse("rest_command", "atelier_board")
+        await self.dark("fade_and_board")
+        self.assertEqual(self.offs(), 1)
+        await asyncio.sleep(3 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+
     async def lit_during_the_fade(self, look: str) -> None:
         """The engine lights the stairs during their fade: an off after that and its grace is a hand's."""
         self.silent()

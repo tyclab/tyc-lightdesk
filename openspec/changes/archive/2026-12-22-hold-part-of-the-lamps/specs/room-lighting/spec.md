@@ -53,15 +53,13 @@ Met by: whoever writes a home's tables; a person at home.
 ### Requirement: An off of a look's script is the engine's own
 
 A `light.turn_off` that a script sends which a look called SHALL start no `hand_off` hold, at once or later, whatever
-context the lamps report with. For an off of the engine or of such a script with a transition, neither SHALL the lamps'
-report at its end. A person's own call of the same script SHALL count as a person's.
+context the lamps report with. A person's own call of the same script SHALL count as a person's.
 
 Met by: whoever writes a home's tables; a person at home.
 
 #### Scenario: A script that switches the stairs off later
 
-- **WHEN** a look starts a script that switches the stairs off at once, or after longer than an engine's off counts, or
-  in a fade
+- **WHEN** a look starts a script that switches the stairs off at once, or after longer than an engine's off counts
 - **THEN** no hold starts, and an app's off after that takes one
 - Proof: `tests/test_holds.py`.
 
@@ -81,6 +79,33 @@ Met by: whoever writes a home's tables; a person at home.
 #### Scenario: A person starts the script
 
 - **WHEN** a person starts the same script
+- **THEN** the hold starts
+- Proof: `tests/test_holds.py`.
+
+### Requirement: A fade to off is the engine's until it ends
+
+For an off of the engine or of a look's script with a transition, the lamps' report at its end SHALL start no `hand_off`
+hold. The transition SHALL no longer count once a lamp of it comes on or gets brighter, or its call is refused. A rule's
+own off SHALL count from its call, whatever its transition.
+
+Met by: whoever writes a home's tables; a person at home.
+
+#### Scenario: The stairs fade to off
+
+- **WHEN** a look, or its script, fades the stairs to off, and they report off, or each lower level, until its end
+- **THEN** no hold starts, and an app's off after that takes one
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A person lights the stairs during the fade
+
+- **WHEN** a person lights the stairs or turns them up while they fade, and switches them off before the fade would end
+- **THEN** the hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A fade that is refused
+
+- **WHEN** the bridge refuses the fade, the look's wish ends, and an app switches the stairs off before the fade would
+  have ended
 - **THEN** the hold starts
 - Proof: `tests/test_holds.py`.
 

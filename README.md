@@ -432,8 +432,11 @@ rooms:
 No hand's off is one that an automation's context names, unless a person called it, nor one that comes within 10 seconds
 of an off call by the engine, by a rule or, in shadow, one the engine would have made. A `light.turn_off` that a look's
 script sends is the engine's own too, at once or minutes later, however the look starts the script; a person's own call
-of the same script stays a person's. For an off of the engine or of such a script with a `transition`, the 10 seconds
-count from the end of the transition, or from the engine's next call that lights the lamp.
+of the same script stays a person's.
+
+For an off of the engine or of a look's script with a `transition`, the 10 seconds count from the end of the
+transition, or from the engine's next call that lights the lamp. Once the lamp comes on or gets brighter, or where the
+call is refused, they count from the call, as they always do for a rule's own off.
 
 A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
 reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as

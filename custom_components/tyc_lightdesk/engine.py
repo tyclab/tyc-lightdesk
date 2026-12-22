@@ -347,6 +347,10 @@ def _fade(data: dict[str, Any]) -> float:
         return 0.0
 
 
+def _brighter(old: State, new: State) -> bool:
+    return (new.attributes.get("brightness") or 0) > (old.attributes.get("brightness") or 0)
+
+
 def _steps_to_off(state: State | None, pct: int) -> bool:
     """Whether Home Assistant switches a light off for a step of `pct` percent: it works the new level out from the
     light's own in whole percent and switches the light off where none is left (`process_turn_on_params` in
@@ -423,7 +427,10 @@ class Lightdesk:
         """Per lamp, the loop time at which the engine last sent an off call to it."""
         self.rule_off: dict[str, float] = {}
         """Per lamp, the loop time at which a service call without a user turned it off, a rule's or one of a script
-        the engine called; for a call of the engine or of such a script with a transition, the time that ends."""
+        the engine called."""
+        self.fades: dict[str, float] = {}
+        """Per lamp, the loop time at which the transition of the last off of the engine, or of a script it called,
+        ends: its lamps may report off only then."""
         self.expected_brightness: dict[str, set[int]] = {}
         """Per lamp, brightness readings already explained by pre-override state or accepted sends."""
         self.sending: dict[str, int] = {}
@@ -1230,8 +1237,8 @@ class Lightdesk:
             self.sending[lamp] = self.sending.get(lamp, 0) + 1
             if turns_off or lamp in off:
                 self.sent_off[lamp] = now
-            elif self.rule_off.get(lamp, now) > now:
-                self.rule_off[lamp] = now  # this call ends a fade to off that is under way
+            elif self.fades.get(lamp, now) > now:
+                self.fades[lamp] = now  # this call ends a fade to off that is under way
         for domain, action, _data, called in calls:
             if (domain, action) == ("light", "turn_off") and called:
                 ids = called.get("entity_id", [])
@@ -1285,6 +1292,7 @@ class Lightdesk:
             lamps = tuple(lamp for lamp in lamps if lamp not in shadow)
         explicit = self._stamp_before_send(calls, lamps, look_obj, off)
         turns_off = _calls_turn_off(look_obj, calls) or (bool(lamps) and set(lamps) <= set(off))
+        sent_calls = [] if sent_calls is None else sent_calls
         try:
             answer = await async_send(self.hass, calls, each, sent_calls)
         finally:
@@ -1293,6 +1301,11 @@ class Lightdesk:
                     self.sending[lamp] = count
                 else:
                     self.sending.pop(lamp, None)
+        if answer.answer == REFUSED:
+            for *_, called in (call for call in calls if call not in sent_calls):
+                ids = (called or {}).get("entity_id", [])
+                for lamp in self._expand_entities([ids] if isinstance(ids, str) else ids):
+                    self.fades.pop(lamp, None)
         # A call that was refused or got no answer may have changed the lamps all the same.
         if explicit or answer.answer != REFUSED:
             self._commit_expected_brightness(explicit, turns_off, lamps)
@@ -2187,10 +2200,12 @@ class Lightdesk:
 
         if event.context.user_id is None and matched_lamps:
             if matched_off_look or _calls_turn_off(None, [(domain, service, service_data, None)]):
-                ends = self.hass.loop.time() + (_fade(service_data) if own else 0)
+                now = self.hass.loop.time()
                 for lamp in matched_lamps:
                     if self.tables.room_of(lamp) in self.tables.hand_offs:
-                        self.rule_off[lamp] = ends
+                        self.rule_off[lamp] = now
+                        if own:
+                            self.fades[lamp] = now + _fade(service_data)
 
         if own or not self.tables.shadow:
             return
@@ -2288,6 +2303,8 @@ class Lightdesk:
         ):
             booting = self.booting.get(lamp, -math.inf) >= self.hass.loop.time()
             if new.state == STATE_ON:
+                if old.state == STATE_OFF or _brighter(old, new):
+                    self.fades.pop(lamp, None)  # lit during its fade to off: an off after that is not the fade's
                 self._check_outside_brightness(lamp, old, new)
             elif (
                 new.state == STATE_OFF
@@ -2420,9 +2437,11 @@ class Lightdesk:
         seen = tuple(state.entity_id for state in states)
         if new.context.user_id is None:
             now = self.hass.loop.time()
-            if any(now - self.sent_off.get(lamp, -math.inf) <= HAND_OFF_GRACE for lamp in seen):
-                return
-            if any(now - self.rule_off.get(lamp, -math.inf) <= HAND_OFF_GRACE for lamp in seen):
+            if any(
+                now - stamps.get(lamp, -math.inf) <= HAND_OFF_GRACE
+                for stamps in (self.sent_off, self.rule_off, self.fades)
+                for lamp in seen
+            ):
                 return
             if any(
                 (win_id := self.decision.winners.get(lamp)) in self.wishes
