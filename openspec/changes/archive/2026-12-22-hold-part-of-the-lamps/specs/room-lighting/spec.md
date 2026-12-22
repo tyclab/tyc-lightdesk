@@ -67,7 +67,8 @@ Met by: whoever writes a home's tables; a person at home.
 
 #### Scenario: A script that switches a bridge's room off
 
-- **WHEN** a look's script switches off a bridge's room over the stairs, or a light group of such rooms
+- **WHEN** a look's script switches off a bridge's room over the stairs, a light group of such rooms, or the lamps'
+  area or devices
 - **THEN** no hold starts
 - Proof: `tests/test_holds.py`.
 
@@ -117,6 +118,12 @@ Met by: whoever writes a home's tables; a person at home.
 - **WHEN** the bridge refuses the fade, whether its call names the lamps, their area or their devices, the look's wish
   ends, and an app switches the stairs off before the fade would have ended
 - **THEN** the hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A fade without an answer
+
+- **WHEN** the fade's call gets no answer, and the stairs report off at its end
+- **THEN** no hold starts
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: A look that may not go again goes out once

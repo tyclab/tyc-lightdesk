@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
 from custom_components.tyc_lightdesk import engine as engine_module
+from custom_components.tyc_lightdesk import send as send_module
 from harness import DOMAIN, EngineCase, put_home
 
 STAIRS = ["light.stairs_upper", "light.stairs_lower"]
@@ -864,6 +865,8 @@ class ScriptOffTests(HandOffCase):
             "stairs_dark": [off],
             "stairs_dark_later": [{"delay": 3 * self.GRACE}, off],
             "stairs_fade": [{**off, "data": {"transition": 3 * self.GRACE}}],
+            "stairs_dark_area": [{**off, "target": self.AREA}],
+            "stairs_dark_device": [{**off, "target": self.DEVICE}],
         }
         self.assertTrue(
             await async_setup_component(
@@ -877,6 +880,8 @@ class ScriptOffTests(HandOffCase):
             "stairs_dark_later": started.format(name="stairs_dark_later"),
             "stairs_fade": started.format(name="stairs_fade"),
             "stairs_wave": "      - action: rest_command.atelier_board\n",
+            "stairs_dark_area": "      - action: script.stairs_dark_area\n",
+            "stairs_dark_device": "      - action: script.stairs_dark_device\n",
         }
         for name, target in (("fade_area", self.AREA), ("fade_device", self.DEVICE)):
             looks[name] = (
@@ -957,6 +962,19 @@ class ScriptOffTests(HandOffCase):
             devices.async_update_device(device.id, area_id=area.id)
             entities.async_update_entity(lamp, device_id=device.id)
         await self.settle()
+
+    async def test_an_off_of_the_lamps_area_or_devices(self) -> None:
+        await self.place()
+        self.silent()
+        for look in ("stairs_dark_area", "stairs_dark_device"):
+            with self.subTest(look):
+                self.bridge_sets(STAIRS, "on", brightness=60)
+                await self.dark(look)
+                self.assertEqual(self.offs(), 1)
+                self.bridge_sets(STAIRS, "off")
+                await self.settle()
+                self.assertIsNone(self.hold())
+                await asyncio.sleep(1.5 * self.GRACE)
 
     async def fade(self, look: str) -> None:
         """The lamps report off at the end of the fade, later than the grace after the call; once the fade and its
@@ -1051,6 +1069,20 @@ class ScriptOffTests(HandOffCase):
     async def test_a_refused_fade_of_the_lamps_devices(self) -> None:
         await self.place()
         await self.refused_fade("fade_device", 1)
+
+    async def test_a_fade_without_an_answer(self) -> None:
+        """The call may have reached the stairs all the same: their off at its end is the engine's."""
+        original = send_module.LIMIT
+        send_module.LIMIT = 0.05
+        self.addCleanup(setattr, send_module, "LIMIT", original)
+        self.calls.hold("light", "turn_off")
+        await self.dark("fade_and_board")
+        self.assertEqual(self.offs(), 1)
+        self.assertEqual(self.desk.sent["light.stairs_lower light.stairs_upper"].answer, send_module.NO_ANSWER)
+        await asyncio.sleep(3 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
 
     async def test_a_fade_before_a_call_that_is_refused(self) -> None:
         """The look's second call is refused, but its first one fades the stairs to off."""
