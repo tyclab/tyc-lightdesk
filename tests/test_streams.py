@@ -749,7 +749,7 @@ class OnceTests(StreamCase):
         """What it was owed is over in the store too."""
         await self.once()
         hand = await self.kept()
-        self.hass.states.async_set(SHELF, STATE_UNAVAILABLE)
+        self.hass.states.async_remove(SHELF)
         await self.settle()
         await self.call("release", id=hand)
         await self.settle()
@@ -782,7 +782,7 @@ class OnceTests(StreamCase):
         self.assertEqual([self.level(lamp) for lamp in LIBRARY[:2]], [90, 90])
 
     async def test_a_kept_level_waits_for_the_look(self) -> None:
-        """The look waits for a stream's answer, and the levels wait for the look."""
+        """The look waits for a stream's answer, and its bridge refuses it twice: the levels wait for the look."""
         hand = await self.kept()
         await self.once()
         await self.reserve()
@@ -790,7 +790,17 @@ class OnceTests(StreamCase):
         await self.call("release", id=hand)
         await self.settle()
         self.assertEqual(self.calls.take(), [])
+        self.calls.refuse("hue", "activate_scene", 2)
         await self.answer(armed=True)
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        for sent in ([self.ONCE], []):  # tried again at the next decision, then not before its time
+            self.desk._decide()
+            await self.settle()
+            self.assertEqual(self.calls.take(), sent)
+        for key in list(self.desk.failures):
+            self.desk._clear_failure(key)
+        self.desk._decide()
+        await self.settle()
         self.assertEqual(
             self.calls.take(),
             [self.ONCE, *(("light", "turn_on", {"brightness": 90, "entity_id": [lamp]}) for lamp in LIBRARY[:2])],
