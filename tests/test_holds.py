@@ -970,6 +970,16 @@ class ScriptOffTests(HandOffCase):
         await self.settle()
         self.assertIsNotNone(self.hold())
 
+    async def test_an_off_that_names_no_lamp(self) -> None:
+        """No lamp of the library is lit, so its look's off names none: it counts for no lamp, also where a look of
+        the stairs makes such a call."""
+        self.hass.states.async_set("light.library_ceiling", "off")
+        await self.wish(slot="rule", look="library_lit_off", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": []})])
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
     async def test_a_looks_script_is_no_call_from_outside(self) -> None:
         """The stairs are in shadow, and a look of the atelier's board calls the script that switches them off: that is
         no call from outside in the record; the script's call is one when a person starts it."""

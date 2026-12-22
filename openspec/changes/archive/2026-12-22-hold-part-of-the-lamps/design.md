@@ -50,7 +50,8 @@
 - **Why not the lamp's context:** a bridge reports a lamp without the call's context, or later than the 5 seconds a
   lamp keeps it.
 - **Why the light domain only:** the engine's other calls (a board's REST command) name no lamp; the engine finds their
-  lamps by the looks that use the same action, and would take an app's off in another room for its own.
+  lamps by the looks that use the same action, and would take an app's off in another room for its own. For the same
+  reason a light call of its own counts for the lamps it names and for no look's; one that names none counts for none.
 - **A fade** reports off at its end, so the 10 seconds count from there. The engine's next call that does not switch
   the lamp off ends the fade.
 - **A person's call** of the same script has a user and stays a person's.

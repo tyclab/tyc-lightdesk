@@ -71,6 +71,13 @@ Met by: whoever writes a home's tables; a person at home.
 - **THEN** no hold starts
 - Proof: `tests/test_holds.py`.
 
+#### Scenario: An off that names no lamp
+
+- **WHEN** a look's off for the lit lamps of the library names none, since none is lit, and an app then switches the
+  stairs off
+- **THEN** the stairs' hold starts
+- Proof: `tests/test_holds.py`.
+
 #### Scenario: A person starts the script
 
 - **WHEN** a person starts the same script

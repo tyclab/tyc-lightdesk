@@ -2163,7 +2163,8 @@ class Lightdesk:
                     for lamp in room_lamps:
                         if lamp not in matched_lamps and self._entity_area(lamp, ent_reg, dev_reg) in area_set:
                             matched_lamps.append(lamp)
-        for look in self.tables.looks.values():
+        # An outside call may reach lamps by a look's scene, or name none; an own call switches the lights it names.
+        for look in () if own else self.tables.looks.values():
             look_lamps = self.tables.lamps(look.lamps) or () if look.lamps else ()
             if not look_lamps:
                 continue
