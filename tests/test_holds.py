@@ -38,6 +38,10 @@ BEFORE = "2026-01-01T08:00:00.000+00:00"
 """An event from before the tests: what an event entity shows when Home Assistant starts."""
 
 
+def off(lamps: list[str]) -> list[tuple[str, str, dict]]:
+    return [("light", "turn_off", {"entity_id": [lamp]}) for lamp in lamps]
+
+
 class HoldCase(EngineCase):
     CLEAR: float | None = None
     """Seconds of the stairs' hold after they read nobody, in place of the example's ten minutes."""
@@ -213,6 +217,45 @@ class PressTests(HoldCase):
         self.assertEqual(
             (hold.source, hold.look, hold.presence), ("library_remote", "off", "binary_sensor.library_presence")
         )
+
+    async def off_by_the_remote(self, silent: list[str]) -> None:
+        """The library is lit and the remote switches it off; the `silent` lamps never report it."""
+
+        async def turn_off(call: ServiceCall) -> None:
+            self.calls.made.append((call.domain, call.service, dict(call.data)))
+            self.bridge_sets([lamp for lamp in call.data["entity_id"] if lamp not in silent], "off")
+
+        self.hass.services.async_register("light", "turn_off", turn_off)
+        self.bridge_sets(LIBRARY, "on", brightness=180)
+        self.press(REMOTE, "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), off(LIBRARY))
+        self.assertEqual(self.sources(), set())
+
+    def sources(self) -> set[str]:
+        return {wish.source for wish in self.desk.wishes.values()}
+
+    async def test_a_press_the_engine_carries_out_with_a_silent_lamp(self) -> None:
+        """The hold waits for the shelf as long as it may, then starts and sends the shelf its off again."""
+        await self.off_by_the_remote(silent=["light.library_shelf"])
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.sources(), {"library_remote"})
+        self.assertEqual(self.calls.take(), off(["light.library_shelf"]))
+
+    async def test_a_press_the_engine_carries_out_and_a_lamp_lit_again(self) -> None:
+        """Someone lights the ceiling while the hold still waits for the shelf: theirs is the newer word."""
+        await self.off_by_the_remote(silent=["light.library_shelf"])
+        self.bridge_sets(["light.library_ceiling"], "on", brightness=90)
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual((self.sources(), self.calls.take()), (set(), []))
+
+    async def test_a_press_the_engine_carries_out_that_no_lamp_reports(self) -> None:
+        await self.off_by_the_remote(silent=LIBRARY)
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual((self.sources(), self.calls.take()), (set(), []))
 
     async def test_a_press_the_engine_carries_out_over_a_stream(self) -> None:
         """The remote's off is a look its row lets write over a stream: it reaches the shelf the stream drives too,

@@ -222,3 +222,99 @@ Met by: a home's rules; a person at home.
 - **WHEN** eighty sources each hold a part of a hall of 400 lamps and eighty wishes wait beneath them
 - **THEN** the recorder stores the holder's attributes with every source, its looks and every hold
 - Proof: `tests/test_record.py`.
+
+## MODIFIED Requirements
+
+### Requirement: A hand is a row of the control table
+
+Each control SHALL have rows in the home's tables: the control and the kind of press, what it causes, on which
+lamps, whether it takes a hold and what ends the hold. A hold SHALL start when the lamps' report confirms the
+press; where the engine sent the row's look itself, a silent lamp SHALL only delay it. A replayed press and the row a
+start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a hand.
+
+Met by: a person at home.
+
+#### Scenario: A short press that steps a scene
+
+- **WHEN** the wall dimmer is pressed short and its bridge steps to the next scene
+- **THEN** no off hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A press whose bridge lights dark stairs
+
+- **WHEN** the stairs are dark, the wall dimmer's off row is pressed and its bridge lights them
+- **THEN** no off hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A press the engine could not carry out
+
+- **WHEN** the library is dark and the remote's off is refused by the lamps, or dropped by a higher slot
+- **THEN** no hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A lamp that stays silent after an off the engine sent
+
+- **WHEN** the remote switches the lit library off and the shelf goes on reporting on
+- **THEN** the hold starts when the wait for the report is over, and the shelf gets its off again; if someone lights the
+  ceiling meanwhile, or no lamp reports off, no hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: Home Assistant starts
+
+- **WHEN** Home Assistant starts and every button's event entity gets its first state
+- **THEN** no press is taken and no hold starts
+- Proof: `tests/test_holds.py`.
+
+### Requirement: A reservation can give darkened lamps back
+
+A reservation MAY ask that the lamps outside it that it darkens show again at its release what they showed before.
+The engine SHALL keep that picture in its own store across scene reloads, and a re-arm from `keep: false` to
+`keep: true` SHALL not take the earlier arm's darkness as that picture. The end of a wish whose look may not go again
+SHALL leave the picture in place, as it leaves the lamps, while nothing else wins on the lamp.
+
+Met by: a person at home.
+
+#### Scenario: An arm with the picture kept
+
+- **WHEN** the show is armed with the picture kept while the stairs are lit, the scenes reload, and it is disarmed
+- **THEN** the stairs go dark at the arm and show at the disarm what they showed before
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: The wish of a look that may not go again ends during the stream
+
+- **WHEN** a wish lit the library with a look that may not go again, a show over the shelf darkens the rest with its
+  picture kept, the wish ends and then the show, also with a restart in between
+- **THEN** the darkened lamps show again what they showed; after the end of a wish whose look may go again they stay dark
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A wish wins on a darkened lamp meanwhile
+
+- **WHEN** the stairs are darkened with their picture kept and a rule wishes them lit before the disarm
+- **THEN** the stairs get the rule's look at the disarm, not the picture
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A lamp a higher slot holds
+
+- **WHEN** the alarm holds the stairs while a show that darkens them with their picture kept arms and stops
+- **THEN** the stairs get nothing from the show, at the arm or at the disarm
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A scene and the pictures at the disarm
+
+- **WHEN** the library's dusk scene wins on the library, and a show over the shelf that darkens the library with its
+  picture kept stops
+- **THEN** the scene goes out again for the shelf, and the pictures of the darkened lamps come after it
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A picture refused
+
+- **WHEN** the stairs refuse their picture at the disarm
+- **THEN** they get the look that wins on them, and do not stay dark
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A re-arm from unkept darkness to kept picture
+
+- **WHEN** the show first darkens lit stairs without keeping their picture, then re-arms darkening the stairs with
+  the picture kept, and stops while a rule wishes the stairs lit
+- **THEN** the stairs get the rule's lit look and do not stay dark
+- Proof: `tests/test_streams.py`.

@@ -13,6 +13,9 @@
       `tests/test_holds.py` `HandOffPartTests` and `RowPartTests`.
 - [x] 2.2 The off of a look's script, at once, later and in a fade; verify: `ScriptOffTests`.
 
+- [x] 2.3 A silent lamp after an off the engine sent; verify: `tests/test_holds.py` `PressTests`.
+- [x] 2.4 The picture of a stream after its wish ended; verify: `tests/test_streams.py` `OnceTests`.
+
 ## 3. What the engine says
 
 - [x] 3.1 A wish's start; verify: `tests/test_record.py` `StartedTests`, with a store written by release `0.2.3`.

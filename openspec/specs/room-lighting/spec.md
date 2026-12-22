@@ -483,7 +483,8 @@ Met by: a home's rules; a person at home.
 
 A reservation MAY ask that the lamps outside it that it darkens show again at its release what they showed before.
 The engine SHALL keep that picture in its own store across scene reloads, and a re-arm from `keep: false` to
-`keep: true` SHALL not take the earlier arm's darkness as that picture.
+`keep: true` SHALL not take the earlier arm's darkness as that picture. The end of a wish whose look may not go again
+SHALL leave the picture in place, as it leaves the lamps, while nothing else wins on the lamp.
 
 Met by: a person at home.
 
@@ -491,6 +492,13 @@ Met by: a person at home.
 
 - **WHEN** the show is armed with the picture kept while the stairs are lit, the scenes reload, and it is disarmed
 - **THEN** the stairs go dark at the arm and show at the disarm what they showed before
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: The wish of a look that may not go again ends during the stream
+
+- **WHEN** a wish lit the library with a look that may not go again, a show over the shelf darkens the rest with its
+  picture kept, the wish ends and then the show, also with a restart in between
+- **THEN** the darkened lamps show again what they showed; after the end of a wish whose look may go again they stay dark
 - Proof: `tests/test_streams.py`.
 
 #### Scenario: A wish wins on a darkened lamp meanwhile
@@ -529,8 +537,8 @@ Met by: a person at home.
 
 Each control SHALL have rows in the home's tables: the control and the kind of press, what it causes, on which
 lamps, whether it takes a hold and what ends the hold. A hold SHALL start when the lamps' report confirms the
-press. A replayed press and the row a start of Home Assistant writes SHALL count as no press. A sensor SHALL never
-be a hand.
+press; where the engine sent the row's look itself, a silent lamp SHALL only delay it. A replayed press and the row a
+start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a hand.
 
 Met by: a person at home.
 
@@ -550,6 +558,13 @@ Met by: a person at home.
 
 - **WHEN** the library is dark and the remote's off is refused by the lamps, or dropped by a higher slot
 - **THEN** no hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A lamp that stays silent after an off the engine sent
+
+- **WHEN** the remote switches the lit library off and the shelf goes on reporting on
+- **THEN** the hold starts when the wait for the report is over, and the shelf gets its off again; if someone lights the
+  ceiling meanwhile, or no lamp reports off, no hold starts
 - Proof: `tests/test_holds.py`.
 
 #### Scenario: Home Assistant starts

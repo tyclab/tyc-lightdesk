@@ -582,6 +582,29 @@ class OnceTests(StreamCase):
         await self.answer(armed=False)
         self.assertEqual(self.calls.take(), [])
 
+    async def test_a_wish_that_ends_during_a_stream_leaves_the_picture(self) -> None:
+        """The stream darkened the ceiling and the reading lamp. A look that may not go again left them as they were, so
+        its wish's end takes nothing from them; the end of a wish whose look stood takes the light with it."""
+        lit = {"brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000}
+        picture = {"brightness": 100, "color_temp_kelvin": 3000}
+        for look, back in (("library_once", on(LIBRARY[:2], picture)), ("warm_low", [])):
+            for again in (False, True):
+                with self.subTest(look, restart=again):
+                    wish = await self.wish(slot="rule", look=look, address="library", source="dusk_rule")
+                    for lamp in LIBRARY:
+                        self.hass.states.async_set(lamp, "on", lit)
+                    await self.reserve(darken="library", keep=True)
+                    await self.answer(armed=True)
+                    await self.call("release", id=wish)
+                    await self.settle()
+                    if again:
+                        await self.restart()
+                        for lamp in LIBRARY[:2]:
+                            self.hass.states.async_set(lamp, "off")
+                    self.calls.take()
+                    await self.answer(armed=False)
+                    self.assertEqual(self.calls.take(), back)
+
     async def test_the_end_of_a_hold(self) -> None:
         await self.once()
         self.calls.take()

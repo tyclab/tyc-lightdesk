@@ -1752,11 +1752,13 @@ class Lightdesk:
                 # Do not capture an earlier unkept arm's own darkness as the pre-stream picture.
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
+                winner = before.winners.get(lamp)
+                once = winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
                 if (owed := self.pictures.get(lamp)) is not None:
                     # Still dark by the stream before: what it showed before that one.
-                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": owed.picture}
+                    reservation.picture[lamp] = {"winner": winner, "once": once, "state": owed.picture}
                 elif (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF):
-                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": picture_of(state)}
+                    reservation.picture[lamp] = {"winner": winner, "once": once, "state": picture_of(state)}
         self.reservations[source] = reservation
         LOGGER.info(
             "Stream of %s reserved for session %s, arm %s: %s%s",
@@ -1828,15 +1830,17 @@ class Lightdesk:
     def _let_go(self, reservation: Reservation, restore: bool) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
-        lamp is still dark by it and the wish that won on it at the reserve wins again. Where that wish's look goes out
-        whole to other lamps of it, the picture follows that look."""
+        lamp is still dark by it and the wish that won on it at the reserve wins again, or that wish ended, its look was
+        not to be sent again and nothing wins. Where that wish's look goes out whole to other lamps of it, the picture
+        follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
         for lamp, kept in reservation.picture.items() if restore else ():
             after = self.decision.winners.get(lamp)
-            if self.shown.get(lamp) != reservation.id or after != kept["winner"]:
+            over = after is None and kept.get("once", False) and kept["winner"] not in self.wishes
+            if self.shown.get(lamp) != reservation.id or not (after == kept["winner"] or over):
                 continue
             if after is not None and after not in self.wishes:
                 continue
@@ -2605,7 +2609,8 @@ class Lightdesk:
     @callback
     def _await_report(self, row: Control, sent: bool) -> None:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
-        engine `sent` the row's recall, what they report now counts; where the control's bridge carries the press out,
+        engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
+        box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
         only a report after the press does. A row's look that is not of values lights its lamps."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
@@ -2614,14 +2619,22 @@ class Lightdesk:
         lamps = self.tables.lamps(row.lamps)
         look = self.tables.looks[row.look]
         wanted = STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
+        done: set[str] = set()
+        changed: set[str] = set()
 
         @callback
         def report(*_: Any) -> None:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
-            if not states or any(state.state != wanted for state in states):
-                return
+            shown = {state.entity_id for state in states if state.state == wanted}
+            changed.update(state.entity_id for state in states if state.entity_id in done - shown)
+            done.update(shown)
+            if states and len(shown) == len(states):
+                confirmed()
+
+        @callback
+        def confirmed() -> None:
             self._stop_waiting(row.name)
-            seen = tuple(state.entity_id for state in states)
+            seen = tuple(lamp for lamp in lamps if lamp in done and reachable(self.hass, lamp))
             now = self.hass.loop.time()
             if any(
                 (would := self.would.get(lamp)) and now - would[0] <= RECENT and would[1] == wanted for lamp in seen
@@ -2634,6 +2647,10 @@ class Lightdesk:
 
         @callback
         def expired(_now: datetime) -> None:
+            # A lamp that did it and changed again got something newer than the press.
+            if sent and done and not changed:
+                confirmed()
+                return
             self._stop_waiting(row.name)
             LOGGER.info("Press of %s not confirmed by its lamps within %g s: no hold", row.name, CONFIRM)
 

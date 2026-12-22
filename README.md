@@ -393,6 +393,8 @@ for the lamps' report: when every lamp it can reach reports off for a look of va
 other look, the hold starts. Where the bridge carries the press out, only a report after the press counts, also one
 of what a lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits
 until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
+lamp that stays silent then, such as one that follows another box's stream, does not undo the press: after the 5
+seconds the hold starts if at least one lamp did what the row causes and none changed again since. A
 hold is a wish of the row's source in the row's slot, for the row's look on the row's lamps; the lamps that reported
 it count as showing it where the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm
 in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload meanwhile ends
@@ -490,7 +492,8 @@ data:
 - `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
   may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
   reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
-  on it at the reserve wins again. Where that wish's look goes out whole to other lamps, the picture follows it; a
+  on it at the reserve wins again, or has ended since with a look that may not go again and nothing else wins: such a
+  wish leaves its lamps as they are when it ends. Where that wish's look goes out whole to other lamps, the picture follows it; a
   picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a refused
   picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are stored
   until then. `restore: false` declines them.

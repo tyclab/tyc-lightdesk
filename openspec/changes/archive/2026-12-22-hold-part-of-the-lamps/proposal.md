@@ -13,6 +13,9 @@ A home whose rules leave the end of a hand's hold to the engine needs five thing
 - An off that a look's script sends takes a hold in a room with `hand_off`, as if a person had switched the room off.
 - A look that may not go again and goes out whole beside a stream goes out a second time when the stream ends, over
   what a person set meanwhile.
+- A press the engine carries out takes no hold where one lamp does not report it, such as a lamp that follows another
+  box's stream. The room lights again with the rule's next look, though a person switched it off.
+- A wish of a look that may not go again ends during a stream, and the lamps the stream darkened stay dark after it.
 
 ## What Changes
 
@@ -26,6 +29,9 @@ A home whose rules leave the end of a hand's hold to the engine needs five thing
 - A `light.turn_off` of a script that a look called counts as the engine's own, whenever it comes; for an off with a
   transition, the time in which its report is the engine's counts from the end of the transition.
 - A look that may not go again and went out whole counts as sent for all its lamps, those of a stream included.
+- A press the engine carried out takes its hold after the 5 seconds where some lamps stayed silent, unless none
+  reported or one changed again. A press the control's bridge carries out still needs every lamp.
+- The end of a wish whose look may not go again leaves the picture a stream keeps of its lamps.
 - **Visible change:** where a wish kept a lamp's level over such a look that sets no level of its own, the lamp gets it
   back at once after the hand or the show, not with the next look.
 - Release `0.3.0`.
