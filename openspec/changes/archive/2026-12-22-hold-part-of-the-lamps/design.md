@@ -69,7 +69,7 @@
   counts as sent for every lamp of its wish. In shadow it still counts for the lamps in shadow only.
 - **Why:** a part of it cannot be sent, so what "not again" forbids is the whole look.
 - **A level owed beneath it:** a kept level goes out after the winner's look. Where that look went out once and is not
-  sent again, the lamp does not count as showing it, and the level goes out all the same, also where the look set one
-  of its own: that is what the wish above it kept. A level owed from before such a look is over once the look went out,
-  for every lamp it counts for. So is one owed to a lamp that is dark when its turn comes, as after any look, unless a
-  picture a stream kept lights the lamp first.
+  sent again, the lamp does not count as showing it, and the level goes out all the same. Where that look set a level
+  of its own, the level kept over it stays owed until the next look that sets none. A level owed from before such a look
+  is over once the look went out, for every lamp it counts for. So is one owed to a lamp that is dark when its turn
+  comes, as after any look, unless a picture a stream kept lights the lamp first.

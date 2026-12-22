@@ -279,19 +279,18 @@ it: it goes only to the lamps on which its wish still wins.
 
 A wish may keep the level (`keep_level: true`): before its look's first call, the engine stores the lamp's
 brightness (on a WLED board, its coordinator's master brightness whether lit or dark, otherwise a lit lamp's
-attribute), and gives it back as a persisted pending restore when the wish ends and a look wins that sets no
-explicit level or that went out before and may not go again, surviving stream reservations, restarts, refused writes
-and winner changes, and waiting while no wish wins. On a WLED board the restore writes master brightness directly
-(with explicit off for an off target or a board that is dark then, so that the restore lights no board, keeping
-segment brightness and playlists intact); on any other lamp it goes only while the lamp is on then, not to a lamp
-that is off then (after a wish for off, a lamp that a scene lights and that reports lit only later keeps the scene's
-level). An explicit brightness in a winning look, action, step or hand (during or after the wish) supersedes it. A
-level a lamp reports from outside is a hand's unless an engine call to the lamp is on its way then; a send that only
-waits in its queue has sent nothing. On a lamp an uptime row watches, it counts as a hand's at that sensor's next
-reading that does not fall, or after 60 seconds without one: a board that reboots lit may report its boot level
-before its uptime falls, and keeps what it owes. No restore goes to the lamp meanwhile. Where the uptime falls
-first, the next unexpected level within 60 seconds is the boot level; and a level a lamp comes back from unavailable
-with is its own, not a hand's.
+attribute), and gives it back as a persisted pending restore when the wish ends and a look without an explicit level
+wins, surviving stream reservations, restarts, refused writes and winner changes, and waiting while no wish wins. On a
+WLED board the restore writes master brightness directly (with explicit off for an off target or a board that is
+dark then, so that the restore lights no board, keeping segment brightness and playlists intact); on any other lamp
+it goes only while the lamp is on then, not to a lamp that is off then (after a wish for off, a lamp that a scene
+lights and that reports lit only later keeps the scene's level). An explicit brightness in a winning look, action,
+step or hand (during or after the wish) supersedes it. A level a lamp reports from outside is a hand's unless an
+engine call to the lamp is on its way then; a send that only waits in its queue has sent nothing. On a lamp an
+uptime row watches, it counts as a hand's at that sensor's next reading that does not fall, or after 60 seconds
+without one: a board that reboots lit may report its boot level before its uptime falls, and keeps what it owes. No
+restore goes to the lamp meanwhile. Where the uptime falls first, the next unexpected level within 60 seconds is the
+boot level; and a level a lamp comes back from unavailable with is its own, not a hand's.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of

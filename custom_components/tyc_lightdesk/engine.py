@@ -1610,9 +1610,9 @@ class Lightdesk:
             look_calls = calls_for(self.hass, look, (lamp,))
         except HomeAssistantError:
             return
-        # Where a look went out once and is not sent again, the lamp does not show it: what is owed is its level.
-        if _calls_set_level(look, look_calls) and self.shown.get(lamp) == winner.id:
-            if self._consume_level(lamp, shadow=in_shadow):
+        if _calls_set_level(look, look_calls):
+            # A lamp that does not show such a look, which is not sent again, is owed its level until the next one.
+            if self.shown.get(lamp) == winner.id and self._consume_level(lamp, shadow=in_shadow):
                 await self._save()
             return
         off_target = _calls_turn_off(look, look_calls)

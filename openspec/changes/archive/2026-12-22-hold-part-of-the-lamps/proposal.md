@@ -26,8 +26,8 @@ A home whose rules leave the end of a hand's hold to the engine needs five thing
 - A `light.turn_off` of a script that a look called counts as the engine's own, whenever it comes; for an off with a
   transition, the time in which its report is the engine's counts from the end of the transition.
 - A look that may not go again and went out whole counts as sent for all its lamps, those of a stream included.
-- **Visible change:** where a wish kept a lamp's level over such a look, the lamp gets it back at once after the hand or
-  the show, not with the next look.
+- **Visible change:** where a wish kept a lamp's level over such a look that sets no level of its own, the lamp gets it
+  back at once after the hand or the show, not with the next look.
 - Release `0.3.0`.
 
 ## Capabilities

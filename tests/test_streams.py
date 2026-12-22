@@ -696,14 +696,17 @@ class OnceTests(StreamCase):
         )
 
     async def test_a_kept_level_over_a_look_with_a_level_of_its_own(self) -> None:
-        """The hand kept the look's level: each lamp gets it back, although the look does not go again."""
+        """The hand kept the look's level, and the look does not go again: each lamp gets the level with the next look
+        that sets none."""
         await self.low_once()
         hand = await self.raised()
         self.calls.take()
         await self.call("release", id=hand)
         await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
         self.assertEqual(
-            self.calls.take(), [("light", "turn_on", {"brightness": 40, "entity_id": [lamp]}) for lamp in LIBRARY]
+            self.calls.take()[1:], [("light", "turn_on", {"brightness": 40, "entity_id": [lamp]}) for lamp in LIBRARY]
         )
         self.assertEqual(self.desk.levels, {})
 

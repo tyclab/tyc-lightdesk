@@ -150,7 +150,7 @@ Met by: a home's rules; a person at home.
 #### Scenario: A level raised over such a look
 
 - **WHEN** such a look sets the library to a level of its own, and a hand that keeps the levels raises it and lets go
-- **THEN** each lamp gets the look's level back, and the look does not go out again
+- **THEN** the look does not go out again, and each lamp gets the look's level back with the next look that sets none
 - Proof: `tests/test_streams.py`.
 
 #### Scenario: Such a look sets a newer level
