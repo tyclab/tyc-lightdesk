@@ -126,9 +126,9 @@ UPTIME_WAIT = 60.0
 RECORD = 2000
 """Entries the engine's own record keeps: sends, shadow would-sends, observed shadow calls and lamp reports."""
 ATTRIBUTES = 8192
-"""Bytes a sent record's attributes may take, and a holder's beside its sources and holds."""
+"""Bytes a sent record's attributes may take."""
 RECORDED = 16000
-"""Bytes a holder's attributes may take with them; the recorder drops an entity's attributes past 16384."""
+"""Bytes a holder's attributes may take; the recorder drops an entity's attributes past 16384."""
 RETRY_BASE = 5.0
 RETRY_CAP = 60.0
 """Exponential backoff bounds after a repeated send refusal or timeout on the same target."""
@@ -1934,12 +1934,12 @@ class Lightdesk:
         }
 
     def holder_attributes(self, room: str) -> dict[str, Any]:
-        """The holder, small enough for the recorder: its sources and holds always, and the rest beside them. Where
-        that is too long, its waits give their number of lamps only; then its lamps are left out; then its waits and
-        gone looks are counted. The whole holder is in the action `record`."""
+        """The holder, small enough for the recorder: its sources and holds always, and the rest where it fits beside
+        them. Where it does not, its waits give their number of lamps only; then its lamps are left out; then its waits
+        and gone looks are counted. The whole holder is in the action `record`."""
         holder = self.holder(room)
         named = {key: holder.pop(key) for key in ("sources", "holds")}
-        limit = min(ATTRIBUTES, RECORDED - len(json.dumps(named)))
+        limit = RECORDED - len(json.dumps(named))
         if len(json.dumps(holder)) > limit:
             for wait in holder["waits"].values():
                 wait["lamps"] = len(wait["lamps"])

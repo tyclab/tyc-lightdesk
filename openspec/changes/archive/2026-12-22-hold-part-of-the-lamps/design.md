@@ -34,8 +34,9 @@
 
 ### 4. The holder names its sources and holds first
 
-- **Choice:** `sources` and `holds` are never shortened. The rest keeps its limit of 8 KB, and takes less where the two
-  leave less of the recorder's 16 KB (`MAX_STATE_ATTRS_BYTES` in Home Assistant's `recorder/db_schema.py`).
+- **Choice:** `sources` and `holds` are never shortened. The rest takes what the two leave of the recorder's 16 KB
+  (`MAX_STATE_ATTRS_BYTES` in Home Assistant's `recorder/db_schema.py`). Within 8 KB, as in `0.2.3`, a room of 38
+  lamps would lose its `lamps` as soon as a hand holds it, and rules read them.
 - **What it proves on:** the engine measures with `json.dumps`, whose text is never shorter than what the recorder
   stores (orjson, without spaces and escapes). A test hands a holder of 400 lamps, 80 sources and 80 holds to the
   recorder's own function.

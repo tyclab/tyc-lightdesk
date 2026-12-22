@@ -150,6 +150,12 @@ Met by: a home's rules; a person at home.
 - **THEN** the stairs' holder names the away mode as the one source and the hold under `holds`, until the hold ends
 - Proof: `tests/test_record.py`.
 
+#### Scenario: A held room of 38 lamps
+
+- **WHEN** a hold covers 22 of a hall's 38 lamps, two scenes wait for them, and a third scene shows on the other lamps
+- **THEN** the recorder stores the whole holder, with the winner of each lamp and the lamps each scene waits for
+- Proof: `tests/test_record.py`.
+
 #### Scenario: A hall of 400 lamps
 
 - **WHEN** eighty sources each hold a part of a hall of 400 lamps and eighty wishes wait beneath them

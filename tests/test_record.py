@@ -203,15 +203,15 @@ class HolderTests(RecordCase):
         self.assertEqual(len(next(iter(whole["holder"]["waits"].values()))["lamps"]), 400)
 
     async def test_many_waiting_wishes_are_counted(self) -> None:
-        sources = "".join(f"  rule_{number:03}: {{slots: [rule]}}\n" for number in range(150))
+        sources = "".join(f"  rule_{number:03}: {{slots: [rule]}}\n" for number in range(250))
         (self.config_dir / "lightdesk" / "more.yaml").write_text(f"sources:\n{sources}", encoding="utf-8")
         await self.hass.services.async_call("tyc_lightdesk", "reload", blocking=True)
         await self.wish(slot="alarm", look="alarm_red", address="stairs", source="smoke_alarm")
-        for number in range(150):
+        for number in range(250):
             await self.call("wish", slot="rule", look="warm_low", address="stairs", source=f"rule_{number:03}")
         await self.settle()
         holder = self.entity("stairs", "holder")
-        self.assertEqual(holder.attributes["waits"], 150)
+        self.assertEqual(holder.attributes["waits"], 250)
         self.assertEqual(holder.attributes["sources"], {"smoke_alarm": {"lamps": 2, "looks": ["alarm_red"]}})
 
     async def test_the_sources_and_their_looks(self) -> None:
@@ -264,6 +264,53 @@ class HolderTests(RecordCase):
         await self.settle()
         self.assertEqual(self.entity("stairs", "holder").attributes["holds"], [])
 
+    def stored(self, room: str) -> dict:
+        """The holder's attributes as Home Assistant's recorder stores them."""
+        state = self.entity(room, "holder")
+        changed = Event("state_changed", {"entity_id": state.entity_id, "old_state": None, "new_state": state})
+        return json.loads(StateAttributes.shared_attrs_bytes_from_event(changed, None))
+
+    async def test_a_held_room_of_38_lamps_names_each(self) -> None:
+        """A hold on 22 lamps of two bridges, a scene of each bridge that waits for them, and a look on twelve accents:
+        nothing is left out."""
+        window, corridor, accents = (
+            [f"light.hall_{part}_lamp_{number:02}" for number in range(count)]
+            for part, count in {"window_ceiling": 14, "corridor_ceiling": 12, "accent_shelf": 12}.items()
+        )
+        lamps = window + corridor + accents
+        parts = {"window": window, "corridor": corridor, "accents": accents, "held": (window + corridor)[2:24]}
+        more = "sets:\n" + "".join(f"  hall_{part}: [{', '.join(ids)}]\n" for part, ids in parts.items())
+        more += "looks:\n" + "".join(
+            f"  hall_{part}_evening:\n    lamps: hall_{part}\n    scene: scene.hall_{part}_evening\n"
+            for part in ("window", "corridor", "accents")
+        )
+        more += "sources:\n" + "".join(
+            f"  hall_evening_{part}: {{slots: [rule]}}\n" for part in ("window", "corridor", "accents")
+        )
+        more += (
+            "controls:\n  hall_off: {event: event.hall, press: turn, look: 'off', lamps: hall, held: hall_held, "
+            "source: wall_dimmer, slot: hand, by: bridge, "
+            "hold: {presence: binary_sensor.stairs_presence, clear: 600}}\n"
+        )
+        for lamp in lamps:
+            self.hass.states.async_set(lamp, "off")
+        for part in ("window", "corridor", "accents"):
+            self.hass.states.async_set(f"scene.hall_{part}_evening", "unknown")
+        self.hass.states.async_set("binary_sensor.stairs_presence", "off")
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(more, encoding="utf-8")
+        await self.rooms(STAIRS_ROW, STAIRS_ROW + f"  hall:\n    lamps: [{', '.join(lamps)}]\n")
+        await self.desk._hold(self.desk.tables.controls["hall_off"], tuple(parts["held"]))
+        for part in ("window", "corridor", "accents"):
+            await self.wish(
+                slot="rule", look=f"hall_{part}_evening", address=f"hall_{part}", source=f"hall_evening_{part}"
+            )
+        whole = (await self.call("record", room="hall"))["holder"]
+        self.assertEqual(
+            (len(whole["lamps"]), [len(wait["lamps"]) for wait in whole["waits"].values()]), (38, [14, 12])
+        )
+        self.assertGreater(len(json.dumps(whole)), engine_module.ATTRIBUTES)
+        self.assertEqual({key: self.stored("hall").get(key) for key in whole}, whole)
+
     async def test_a_holder_too_long_for_its_lamps_as_the_recorder_stores_it(self) -> None:
         """A hall of 400 lamps in 80 parts, each with a source and a hold of its own, beside 80 wishes that wait: the
         recorder stores the attributes, with every source, look and hold in them."""
@@ -287,9 +334,7 @@ class HolderTests(RecordCase):
         for number in range(80):
             await self.call("wish", slot="rule", look="warm_low", address="hall", source=f"rule_{number:02}")
         await self.settle()
-        state = self.entity("hall", "holder")
-        changed = Event("state_changed", {"entity_id": state.entity_id, "old_state": None, "new_state": state})
-        stored = json.loads(StateAttributes.shared_attrs_bytes_from_event(changed, None))
+        stored = self.stored("hall")
         self.assertNotIn("lamps", stored)
         self.assertEqual(stored["sources"], {f"{part}_dimmer": {"lamps": 5, "looks": ["off"]} for part in parts})
         self.assertEqual([hold["source"] for hold in stored["holds"]], [f"{part}_dimmer" for part in parts])

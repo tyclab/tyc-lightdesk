@@ -506,10 +506,10 @@ Each room of the tables has three entities, made at setup and again at each relo
   looks that are gone; whether the room is in shadow; under `sources`, per source that wins on a lamp of the room, the
   number of its `lamps` and its `looks` (a stream has none); and under `holds` each hold on a lamp of the room, also
   one that a higher slot keeps waiting, with its `source`, its `start` and its `end` (none while the room reads
-  someone). `sources` and `holds` are always whole. The rest says less where it would grow past 8 KB, or past what the
-  recorder's limit of 16 KB leaves beside them: first the number of lamps a wish waits on, then no `lamps`, then the
-  number of waits and gone looks. Only sources and holds that pass 16 KB by themselves, more than eighty of each at
-  once in one room, would keep the recorder from storing the attributes.
+  someone). `sources` and `holds` are always whole. The rest says less only where it would pass what the recorder's
+  limit of 16 KB leaves beside them: first the number of lamps a wish waits on, then no `lamps`, then the number of
+  waits and gone looks. Only sources and holds that pass 16 KB by themselves, more than eighty of each at once in one
+  room, would keep the recorder from storing the attributes.
 - `sensor.<room>_light_sent`: the time of the last send to the room's lamps. Its attributes give per target (by the
   title of its integration entry, and its id where two share a title) the last send to the room's lamps: its time,
   its calls, its answer, why, and what it was for. Where they would grow past 8 KB, they keep the latest sends.
