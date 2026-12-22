@@ -1002,6 +1002,10 @@ class Lightdesk:
         wish = self.wishes.get(item.after) if item.after else None
         return wish is not None and self.tables.looks[wish.look].again
 
+    def _got_look(self, lamp: str, wish: Wish) -> bool:
+        """Whether the lamp got the wish's look: it shows it, or the look went out once and is not sent again."""
+        return self.shown.get(lamp) == wish.id or (not self.tables.looks[wish.look].again and lamp in wish.sent_to)
+
     @callback
     def _schedule_level(self, lamp: str) -> None:
         """Queue a pending level restore when due and not already accompanying a queued LookSend."""
@@ -1023,7 +1027,7 @@ class Lightdesk:
             return
         if (winner.id, lamp) in self.queued:
             return
-        if self.shown.get(lamp) != winner.id:
+        if not self._got_look(lamp, winner):
             return
         look = self.tables.looks[winner.look]
         if not is_wled:
@@ -1577,7 +1581,7 @@ class Lightdesk:
         winner = self.winner(lamp)
         if winner is None or isinstance(winner, Reservation):
             return
-        if self.shown.get(lamp) != winner.id:
+        if not self._got_look(lamp, winner):
             return
         look = self.tables.looks[winner.look]
         try:

@@ -647,6 +647,40 @@ class OnceTests(StreamCase):
             await self.settle()
         self.assertEqual(self.calls.take(), [self.ONCE])
 
+    async def kept(self) -> str:
+        """A hand sets the library, lit at 90, to 255 and keeps the level."""
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", {"brightness": 90})
+        await self.settle()
+        hand = await self.wish(slot="hand", look="alarm_red", address="library", source="wall_dimmer", keep_level=True)
+        self.assertEqual(self.hass.states.get(SHELF).attributes["brightness"], 255)
+        return hand
+
+    async def test_a_kept_level_that_a_stream_holds_back(self) -> None:
+        """The look goes out beside the stream, and not again at its end: the shelf gets its own level all the same."""
+        hand = await self.kept()
+        await self.stream()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.calls.take()
+        await self.once()
+        self.assertEqual(self.calls.take()[0], self.ONCE)
+        self.assertEqual(self.hass.states.get(SHELF).attributes["brightness"], 255)
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [SHELF]})])
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_kept_level_over_a_look_that_went_out(self) -> None:
+        """The hand's look ends over one that went out before it: each lamp gets its own level, and no look."""
+        await self.once()
+        hand = await self.kept()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [lamp]}) for lamp in LIBRARY]
+        )
+
     async def test_a_change_from_outside_before_its_retry(self) -> None:
         """The scene is refused beside the stream and a person sets the ceiling: the stream's end does not send the
         scene over that."""

@@ -1066,6 +1066,13 @@ Met by: a home's rules; a person at home.
 - **THEN** the scene went out at the hand-in and does not go out again
 - Proof: `tests/test_streams.py`.
 
+#### Scenario: A level that is owed beneath such a scene
+
+- **WHEN** a hand that keeps the library's levels lets go while a stream runs on the shelf, a rule wishes such a scene,
+  and the stream stops
+- **THEN** the shelf gets its own level back, and the scene does not go out again
+- Proof: `tests/test_streams.py`.
+
 #### Scenario: A scene a hand kept waiting
 
 - **WHEN** a hand holds the reading lamp while a rule wishes such a scene, and lets go

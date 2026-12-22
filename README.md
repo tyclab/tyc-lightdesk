@@ -187,7 +187,8 @@ its wish names. More fields, all optional:
   calls. This version sends a scene or a preset whole even where its table says it may be split.
 - `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false. A look
   that goes out whole and may not go again is sent once for all its lamps, also those Home Assistant could not reach
-  and those of a stream it passed beside.
+  and those of a stream it passed beside. Where it wins again without being sent, a level the engine still owes a lamp
+  (`keep_level`) goes out all the same.
 
 A source row names the `slots` the source may wish in and, optionally, under `regardless`, the commands of the
 source that act on a lamp whatever slot holds it (`step`, `toggle`, `recall`, `signal`), a stream's included; see
