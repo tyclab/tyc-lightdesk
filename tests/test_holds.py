@@ -1,5 +1,6 @@
 """Hands and holds: a press of a row of the control table, the lamps' report that confirms it, a hold with an end
-that is stored, and a hold across a start (design D7's three cases).
+that is stored, a hold across a start (design D7's three cases), a hold on a part of the lamps, and the offs a look's
+script sends.
 
 The example home's rows: the stairs' dimmer, whose bridge switches the stairs off itself and which a card asks too;
 the library's remote, which reaches Home Assistant only, so that the engine sends its off.
@@ -10,7 +11,9 @@ from __future__ import annotations
 import asyncio
 
 from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Context, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
@@ -465,10 +468,7 @@ class KeptEndTests(HoldCase):
         self.assertEqual(self.calls.take(), [])
 
 
-class HandOffFallbackTests(HoldCase):
-    """A room with hand_off starts a stored clear hold when lit lamps turn off from outside without a button event,
-    and ignores engine-originated or recent shadow would-offs."""
-
+class HandOffCase(HoldCase):
     CLEAR = 0.4
 
     async def enable_hand_off(self, *, shadow: bool = False) -> None:
@@ -494,6 +494,11 @@ class HandOffFallbackTests(HoldCase):
         )
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         await self.settle()
+
+
+class HandOffFallbackTests(HandOffCase):
+    """A room with hand_off starts a stored clear hold when lit lamps turn off from outside without a button event,
+    and ignores engine-originated or recent shadow would-offs."""
 
     async def test_app_off_without_button_event_starts_hold_and_clears(self) -> None:
         await self.enable_hand_off()
@@ -552,8 +557,6 @@ class HandOffFallbackTests(HoldCase):
         - Trace B: automation off report (parent_id set, user_id None) takes no hold; user off (user_id set) does.
         - Trace C: context-free off arriving 8 s (>5 s, <=10 s) after engine off takes no hold; past 10 s takes one.
         """
-        from homeassistant.core import Context
-
         # Trace A: shadow rule calls light.turn_off on a light group BEFORE handing its shadow wish.
         await self.enable_hand_off(shadow=True)
         self.hass.states.async_set("light.stairs_group", "on", {"entity_id": list(STAIRS)})
@@ -610,6 +613,356 @@ class HandOffFallbackTests(HoldCase):
             self.hass.states.async_set(lamp, "on", {"brightness": 60})
             self.desk.sent_off[lamp] = now - 11.0
         await self.settle()
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+
+class PartCase(HoldCase):
+    """The library, whose corner (the reading lamp and the shelf) a person switches off while its ceiling stays lit."""
+
+    CEILING, READING, SHELF = LIBRARY
+    CORNER = LIBRARY[1:]
+    LIBRARY_ROW = "    group: light.library # the bridge's room over these lamps\n"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.hass.states.async_set("binary_sensor.library_presence", "on")
+
+    async def tables(self, more: str = "", **hand_off: str) -> None:
+        """The example home with a hand_off of the library that has these further keys, and with `more`."""
+        folder = self.config_dir / "lightdesk"
+        put_home(folder)
+        if hand_off:
+            rooms = folder / "rooms.yaml"
+            row = "slot: hand, source: wall_dimmer, look: 'off', presence: binary_sensor.library_presence, clear: 60"
+            row += "".join(f", {key}: {value}" for key, value in hand_off.items())
+            text = rooms.read_text(encoding="utf-8")
+            rooms.write_text(
+                text.replace(self.LIBRARY_ROW, f"{self.LIBRARY_ROW}    hand_off: {{{row}}}\n"), encoding="utf-8"
+            )
+        (folder / "more.yaml").write_text(more, encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+        self.bridge_sets(LIBRARY, "on", brightness=180)
+        await self.settle()
+
+    async def app(self, lamps: list[str], state: str, **attributes) -> None:
+        self.bridge_sets(lamps, state, **attributes)
+        await self.settle()
+
+    def holds(self) -> list[tuple[str, str]]:
+        return [(wish.source, wish.address) for wish in self.desk.wishes.values() if wish.presence is not None]
+
+    def held(self) -> list[str]:
+        """The library's lamps on which a hold wins."""
+        return [lamp for lamp in LIBRARY if (wish := self.desk.winner(lamp)) is not None and wish.presence is not None]
+
+
+class HandOffPartTests(PartCase):
+    async def test_an_off_of_the_part_holds_what_it_names(self) -> None:
+        """The ceiling stays lit: the corner's off is an off all the same. It holds the reading lamp, and a rule's look
+        goes to the other lamps."""
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.app([self.READING], "off")
+        self.assertEqual(self.holds(), [])
+        await self.app([self.SHELF], "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "reading_lamp")])
+        self.assertEqual(self.held(), [self.READING])
+        self.assertEqual(self.calls.take(), [])
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.assertEqual(
+            [data["entity_id"] for _, _, data in self.calls.take()],
+            [[self.CEILING], [self.SHELF]],
+        )
+
+    async def test_the_part_without_what_it_holds_is_held_whole(self) -> None:
+        await self.tables(lamps="reading_corner")
+        await self.app(self.CORNER, "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "reading_corner")])
+
+    async def test_what_is_held_without_a_part_waits_for_the_whole_room(self) -> None:
+        await self.tables(held="reading_corner")
+        await self.app(self.CORNER, "off")
+        self.assertEqual(self.holds(), [])
+        await self.app([self.CEILING], "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "reading_corner")])
+        self.assertEqual(self.held(), self.CORNER)
+
+    async def test_an_off_of_another_lamp_of_the_room(self) -> None:
+        """The corner is dark, and no hold stands: the ceiling's off is no off of the corner."""
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.app(self.CORNER, "off")
+        await self.call("release", id=self.desk.winner(self.READING).id)
+        await self.app([self.CEILING], "off")
+        self.assertEqual(self.holds(), [])
+
+    async def test_a_lamp_of_the_part_that_is_away(self) -> None:
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.app([self.SHELF], STATE_UNAVAILABLE)
+        await self.app([self.READING], "off")
+        self.assertEqual(self.held(), [self.READING])
+
+    async def test_a_second_off_while_the_hold_stands(self) -> None:
+        """The shelf is lit again and switched off again: the hold that stands goes on, with its start."""
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.app(self.CORNER, "off")
+        hold = self.desk.winner(self.READING)
+        await self.app([self.SHELF], "on", brightness=90)
+        await self.app([self.SHELF], "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "reading_lamp")])
+        self.assertIs(self.desk.winner(self.READING), hold)
+
+    async def test_a_press_that_waits_keeps_back_only_its_own_lamps_off(self) -> None:
+        """A row whose bridge steps the reading lamp waits for its report: the off of the corner is that press's. A
+        row for the ceiling waits: the off of the corner is a hand's of its own."""
+        row = (
+            "  {name}:\n    event: event.library_tap\n    press: {name}\n    look: 'off'\n    lamps: {lamps}\n"
+            "    source: library_remote\n    slot: hand\n    by: bridge\n"
+            "    hold: {{presence: binary_sensor.library_presence, clear: 60}}\n"
+        )
+        more = "sets:\n  ceiling: [light.library_ceiling]\ncontrols:\n"
+        more += row.format(name="tap_library", lamps="library") + row.format(name="tap_ceiling", lamps="ceiling")
+        for name, expected in {"tap_library": [], "tap_ceiling": [("wall_dimmer", "reading_lamp")]}.items():
+            with self.subTest(name):
+                await self.tables(more, lamps="reading_corner", held="reading_lamp")
+                self.hass.states.async_set("event.library_tap", BEFORE, {"event_type": name})
+                await asyncio.sleep(0.002)
+                self.press("event.library_tap", name)
+                await self.app(self.CORNER, "off")
+                self.assertIn(name, self.desk.waiting)
+                self.assertEqual(self.holds(), expected)
+                await asyncio.sleep(0.4)
+
+    async def test_an_off_the_engine_sent(self) -> None:
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.wish(slot="rule", look="off", address="library", source="dusk_rule")
+        self.assertEqual(self.holds(), [])
+
+    async def test_the_part_after_a_reload_and_a_restart(self) -> None:
+        """The hold keeps its lamps over a restart; a reload that names other lamps meanwhile holds those."""
+        await self.tables(lamps="reading_corner", held="reading_lamp")
+        await self.app(self.CORNER, "off")
+        await self.kill_and_start()
+        self.hass.states.async_set("binary_sensor.library_presence", "on")
+        await self.boot_home(presence="on")
+        self.assertEqual(self.held(), [self.READING])
+        self.assertEqual(self.calls.take(), [])
+        await self.tables("sets:\n  ceiling: [light.library_ceiling]\n", lamps="library", held="ceiling")
+        self.assertEqual(self.held(), [self.READING])
+        await self.app(LIBRARY, "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "ceiling")])
+
+    async def test_a_reload_between_the_off_and_its_hold(self) -> None:
+        """The shelf leaves the corner the row holds: it does not count as showing the hold's look."""
+        await self.tables(held="reading_corner")
+        row = self.desk.tables.hand_offs["library"]
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        text = rooms.read_text(encoding="utf-8")
+        rooms.write_text(text.replace(f"[{', '.join(self.CORNER)}]", f"[{self.READING}]"), encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.desk._hold_hand_off(row, tuple(LIBRARY))
+        await self.settle()
+        self.assertEqual(self.held(), [self.READING])
+        self.assertEqual(list(self.desk.shown), [self.READING])
+        self.assertEqual(self.calls.take(), [])
+
+
+class RowPartTests(PartCase):
+    """A row that switches the library and holds its corner: a rule may light the ceiling again."""
+
+    ROW = (
+        "controls:\n  library_part:\n    event: event.library_tap\n    press: short_release\n    look: 'off'\n"
+        "    lamps: library\n    held: reading_corner\n    source: library_remote\n    slot: hand\n    by: {by}\n"
+        "    card: true\n    hold: {{presence: binary_sensor.library_presence, clear: 60}}\n"
+    )
+
+    async def row(self, by: str) -> None:
+        await self.tables(self.ROW.format(by=by))
+        self.hass.states.async_set("event.library_tap", BEFORE, {"event_type": "short_release"})
+        await asyncio.sleep(0.002)
+
+    async def test_a_press_the_engine_carries_out(self) -> None:
+        for run in ("control", "card"):
+            with self.subTest(run):
+                await self.row("engine")
+                if run == "control":
+                    self.press("event.library_tap", "short_release")
+                else:
+                    await self.call("press", control="library_part")
+                await self.settle()
+                self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": [lamp]}) for lamp in LIBRARY])
+                self.assertEqual(self.holds(), [("library_remote", "reading_corner")])
+                self.assertEqual(self.held(), self.CORNER)
+                rule = await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+                self.assertEqual([data["entity_id"] for _, _, data in self.calls.take()], [[self.CEILING]])
+                await self.call("release", id=rule)
+                await self.call("release", id=self.desk.winner(self.READING).id)
+                await self.settle()
+
+    async def test_a_press_a_bridge_carries_out(self) -> None:
+        """All of the row's lamps confirm it, not only those it holds."""
+        await self.row("bridge")
+        self.press("event.library_tap", "short_release")
+        await self.app(self.CORNER, "off")
+        self.assertEqual(self.holds(), [])
+        await asyncio.sleep(0.4)
+        await self.app([self.CEILING], "off")
+        self.assertEqual(self.holds(), [])
+        await self.app(LIBRARY, "on", brightness=180)
+        self.press("event.library_tap", "short_release")
+        await self.app(LIBRARY, "off")
+        self.assertEqual(self.holds(), [("library_remote", "reading_corner")])
+        self.assertEqual(self.held(), self.CORNER)
+        self.assertEqual(self.calls.take(), [])
+
+
+class ScriptOffTests(HandOffCase):
+    """The offs of a look's script in a room with hand_off: the engine's own, however late the lamps report them. The
+    lamps report without the call's context, as a bridge's do."""
+
+    GRACE = 0.2
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        original = engine_module.HAND_OFF_GRACE
+        engine_module.HAND_OFF_GRACE = self.GRACE
+        self.addCleanup(setattr, engine_module, "HAND_OFF_GRACE", original)
+        self.hass.states.async_set("light.stairs", "on", {"entity_id": STAIRS})
+        off = {"action": "light.turn_off", "target": {"entity_id": "light.stairs"}}
+        scripts = {
+            "stairs_dark": [off],
+            "stairs_dark_later": [{"delay": 3 * self.GRACE}, off],
+            "stairs_fade": [{**off, "data": {"transition": 3 * self.GRACE}}],
+        }
+        self.assertTrue(
+            await async_setup_component(
+                self.hass, "script", {"script": {name: {"sequence": steps} for name, steps in scripts.items()}}
+            )
+        )
+        await self.enable_hand_off()
+        started = "      - action: script.turn_on\n        target: {{entity_id: script.{name}}}\n"
+        looks = {
+            "stairs_dark": "      - action: script.stairs_dark\n",
+            "stairs_dark_later": started.format(name="stairs_dark_later"),
+            "stairs_fade": started.format(name="stairs_fade"),
+            "stairs_wave": "      - action: rest_command.atelier_board\n",
+        }
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(
+            "looks:\n"
+            + "".join(f"  {name}:\n    lamps: stairs\n    actions:\n{calls}" for name, calls in looks.items())
+            + "  board_dark:\n    lamps: board\n    actions:\n      - action: rest_command.atelier_board\n"
+            "        data: {body: '{\"on\": false}'}\n"
+            + f"  slow_off:\n    values: {{state: off}}\n    transition: {3 * self.GRACE}\n",
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        self.bridge_sets(STAIRS, "on", brightness=60)
+        await self.settle()
+
+    def silent(self) -> None:
+        """The lamps take an off and report it only later, when the test says so."""
+
+        async def turn_off(call: ServiceCall) -> None:
+            self.calls.made.append((call.domain, call.service, dict(call.data)))
+
+        self.hass.services.async_register("light", "turn_off", turn_off)
+
+    def offs(self) -> int:
+        return sum(action == "turn_off" for _, action, _ in self.calls.take())
+
+    async def dark(self, look: str) -> None:
+        await self.wish(slot="rule", look=look, address="stairs", source="stairs_motion")
+
+    async def test_an_off_a_looks_script_sends_at_once(self) -> None:
+        await self.dark("stairs_dark")
+        self.assertEqual(self.offs(), 1)
+        self.assertEqual([self.hass.states.get(lamp).state for lamp in STAIRS], ["off", "off"])
+        self.assertIsNone(self.hold())
+
+    async def test_an_off_a_looks_script_sends_later(self) -> None:
+        """A script the look only starts switches the stairs off after the grace of the engine's call has passed."""
+        await self.dark("stairs_dark_later")
+        await asyncio.sleep(4 * self.GRACE)
+        await self.settle()
+        self.assertEqual(self.offs(), 1)
+        self.assertEqual([self.hass.states.get(lamp).state for lamp in STAIRS], ["off", "off"])
+        self.assertIsNone(self.hold())
+
+    async def fade(self, look: str) -> None:
+        """The lamps report off at the end of the fade, later than the grace after the call; once the fade and its
+        grace are over, an off is a hand's."""
+        self.silent()
+        await self.dark(look)
+        self.assertGreaterEqual(self.offs(), 1)
+        await asyncio.sleep(3 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNone(self.hold())
+        self.bridge_sets(STAIRS, "on", brightness=60)
+        await asyncio.sleep(1.5 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_a_looks_script_that_fades_to_off(self) -> None:
+        await self.fade("stairs_fade")
+
+    async def test_a_look_that_fades_to_off(self) -> None:
+        await self.fade("slow_off")
+
+    async def lit_during_the_fade(self, look: str) -> None:
+        """The engine lights the stairs during their fade: an off after that and its grace is a hand's."""
+        self.silent()
+        await self.dark(look)
+        await self.walk()
+        await asyncio.sleep(1.5 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_a_look_that_lights_the_stairs_ends_a_scripts_fade(self) -> None:
+        await self.lit_during_the_fade("stairs_fade")
+
+    async def test_a_look_that_lights_the_stairs_ends_a_looks_fade(self) -> None:
+        await self.lit_during_the_fade("slow_off")
+
+    async def test_a_persons_own_call_of_the_same_script(self) -> None:
+        await self.hass.services.async_call("script", "stairs_dark", blocking=True, context=Context(user_id="person_1"))
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_an_off_by_hand_after_the_scripts(self) -> None:
+        await self.dark("stairs_dark")
+        self.bridge_sets(STAIRS, "on", brightness=60)
+        await asyncio.sleep(1.5 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_a_looks_script_is_no_call_from_outside(self) -> None:
+        """The stairs are in shadow, and a look of the atelier's board calls the script that switches them off: that is
+        no call from outside in the record; the script's call is one when a person starts it."""
+        await self.enable_hand_off(shadow=True)
+        (self.config_dir / "lightdesk" / "board.yaml").write_text(
+            "looks:\n  board_and_stairs:\n    lamps: board\n    actions:\n      - action: script.stairs_dark\n",
+            encoding="utf-8",
+        )
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+
+        def observed() -> list[list[str]]:
+            return [entry["calls"] for entry in self.desk.record if entry["kind"] == "observed_call"]
+
+        await self.wish(slot="rule", look="board_and_stairs", address="board", source="dusk_rule")
+        self.assertEqual(self.offs(), 1)
+        self.assertEqual(observed(), [])
+        await self.hass.services.async_call("script", "stairs_dark", blocking=True, context=Context(user_id="person_1"))
+        self.assertEqual(observed(), [["light.turn_off light.stairs"]])
+
+    async def test_the_engines_own_call_counts_for_its_own_lamps(self) -> None:
+        """The atelier's board goes dark by an action a look of the stairs calls too: the stairs' off by an app right
+        after it is a hand's."""
+        await self.wish(slot="rule", look="board_dark", address="board", source="dusk_rule")
         self.bridge_sets(STAIRS, "off")
         await self.settle()
         self.assertIsNotNone(self.hold())

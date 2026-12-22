@@ -10,10 +10,15 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import MappingProxyType
+from unittest.mock import patch
 
 from homeassistant import config_entries
+from homeassistant.components.recorder.db_schema import StateAttributes
 from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Event
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -38,6 +43,9 @@ class RecordCase(EngineCase):
         original = engine_module.CONFIRM
         engine_module.CONFIRM = 0.3
         self.addCleanup(setattr, engine_module, "CONFIRM", original)
+        await self.start_home()
+
+    async def start_home(self) -> None:
         await self.add_targets()
         self.lamps("off")
         self.looks()
@@ -188,7 +196,7 @@ class HolderTests(RecordCase):
         await self.wish(slot="rule", look="warm_low", address="hall", source="dusk_rule")
         holder = self.entity("hall", "holder")
         self.assertLess(len(json.dumps(dict(holder.attributes))), engine_module.ATTRIBUTES + 200)
-        self.assertEqual(holder.attributes["sources"], {"wall_dimmer": 400})
+        self.assertEqual(holder.attributes["sources"], {"wall_dimmer": {"lamps": 400, "looks": ["warm_low"]}})
         self.assertEqual([wait["lamps"] for wait in holder.attributes["waits"].values()], [400])
         whole = await self.call("record", room="hall")
         self.assertEqual(len(whole["holder"]["lamps"]), 400)
@@ -203,13 +211,129 @@ class HolderTests(RecordCase):
             await self.call("wish", slot="rule", look="warm_low", address="stairs", source=f"rule_{number:03}")
         await self.settle()
         holder = self.entity("stairs", "holder")
-        self.assertEqual((holder.attributes["waits"], holder.attributes["sources"]), (150, {"smoke_alarm": 2}))
+        self.assertEqual(holder.attributes["waits"], 150)
+        self.assertEqual(holder.attributes["sources"], {"smoke_alarm": {"lamps": 2, "looks": ["alarm_red"]}})
+
+    async def test_the_sources_and_their_looks(self) -> None:
+        """Every source that wins a lamp of the room, with its lamps' number and its looks; a stream has no look."""
+        self.assertEqual(self.entity("library", "holder").attributes["sources"], {})
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        await self.wish(slot="hand", look="off", address="reading_lamp", source="wall_dimmer")
+        self.assertEqual(
+            self.entity("library", "holder").attributes["sources"],
+            {
+                "dusk_rule": {"lamps": 1, "looks": ["warm_low"]},
+                "wall_dimmer": {"lamps": 1, "looks": ["off"]},
+                "show_player": {"lamps": 1, "looks": []},
+            },
+        )
+        # One source in two slots.
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        text = slots.read_text(encoding="utf-8")
+        slots.write_text(text.replace("away_mode: {slots: [away]}", "away_mode: {slots: [away, rule]}"), "utf-8")
+        await self.hass.services.async_call("tyc_lightdesk", "reload", blocking=True)
+        await self.wish(slot="away", look="alarm_red", address="reading_corner", source="away_mode")
+        await self.wish(slot="rule", look="warm_low", address="library", source="away_mode")
+        self.assertEqual(
+            self.entity("library", "holder").attributes["sources"],
+            {"away_mode": {"lamps": 3, "looks": ["warm_low", "alarm_red"]}},
+        )
+
+    async def test_the_holds_of_a_room(self) -> None:
+        """A hold is named from its start to its end, also while the away mode wins over it, and in its room only."""
+        self.assertEqual(self.entity("stairs", "holder").attributes["holds"], [])
+        await self.wish(slot="away", look="warm_low", address="stairs", source="away_mode")
+        self.press(DIMMER, "short_release")
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "off", {})
+        await self.settle()
+        hold = next(wish for wish in self.desk.wishes.values() if wish.source == "wall_dimmer")
+        named = {"source": "wall_dimmer", "start": hold.started.isoformat(), "end": None}
+        stairs = self.entity("stairs", "holder")
+        self.assertEqual((list(stairs.attributes["sources"]), stairs.attributes["holds"]), (["away_mode"], [named]))
+        self.assertEqual(self.entity("library", "holder").attributes["holds"], [])
+        self.assertAlmostEqual((dt_util.utcnow() - hold.started).total_seconds(), 0, delta=1)
+        # The stairs read nobody: the end is known.
+        self.hass.states.async_set("binary_sensor.stairs_presence", "off")
+        await self.settle()
+        named["end"] = hold.until.isoformat()
+        self.assertEqual(self.entity("stairs", "holder").attributes["holds"], [named])
+        self.assertEqual((await self.call("record", room="stairs"))["holder"]["holds"], [named])
+        await self.call("release", id=hold.id)
+        await self.settle()
+        self.assertEqual(self.entity("stairs", "holder").attributes["holds"], [])
+
+    async def test_a_holder_too_long_for_its_lamps_as_the_recorder_stores_it(self) -> None:
+        """A hall of 400 lamps in 80 parts, each with a source and a hold of its own, beside 80 wishes that wait: the
+        recorder stores the attributes, with every source, look and hold in them."""
+        lamps = [f"light.hall_{number:03}" for number in range(400)]
+        parts = {f"hall_part_{number:02}": lamps[number * 5 : number * 5 + 5] for number in range(80)}
+        more = "sets:\n" + "".join(f"  {part}: [{', '.join(ids)}]\n" for part, ids in parts.items())
+        more += "sources:\n" + "".join(f"  {part}_dimmer: {{slots: [hand]}}\n" for part in parts)
+        more += "".join(f"  rule_{number:02}: {{slots: [rule]}}\n" for number in range(80))
+        more += "controls:\n" + "".join(
+            f"  {part}_off: {{event: event.{part}, press: turn, look: 'off', lamps: {part}, source: {part}_dimmer, "
+            f"slot: hand, by: bridge, hold: {{presence: binary_sensor.stairs_presence, clear: 60}}}}\n"
+            for part in parts
+        )
+        for lamp in lamps:
+            self.hass.states.async_set(lamp, "off")
+        self.hass.states.async_set("binary_sensor.stairs_presence", "off")
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(more, encoding="utf-8")
+        await self.rooms(STAIRS_ROW, STAIRS_ROW + f"  hall:\n    lamps: [{', '.join(lamps)}]\n")
+        for part in parts:
+            await self.desk._hold(self.desk.tables.controls[f"{part}_off"], tuple(parts[part]))
+        for number in range(80):
+            await self.call("wish", slot="rule", look="warm_low", address="hall", source=f"rule_{number:02}")
+        await self.settle()
+        state = self.entity("hall", "holder")
+        changed = Event("state_changed", {"entity_id": state.entity_id, "old_state": None, "new_state": state})
+        stored = json.loads(StateAttributes.shared_attrs_bytes_from_event(changed, None))
+        self.assertNotIn("lamps", stored)
+        self.assertEqual(stored["sources"], {f"{part}_dimmer": {"lamps": 5, "looks": ["off"]} for part in parts})
+        self.assertEqual([hold["source"] for hold in stored["holds"]], [f"{part}_dimmer" for part in parts])
+        self.assertEqual(stored["waits"], 80)
 
     async def test_a_wish_across_rooms_waits_in_each_room_for_its_own_lamps(self) -> None:
         await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
         wish_id = await self.wish(slot="rule", look="warm_low", address="show_area", source="dusk_rule")
         waits = self.entity("atelier", "holder").attributes["waits"]
         self.assertEqual(list(waits[wish_id]["lamps"]), ["light.atelier_board"])
+
+
+class StartedTests(RecordCase):
+    """A wish's start, read from its id."""
+
+    async def started(self, wish_id: str) -> str | None:
+        wishes = (await self.call("record", room="stairs"))["wishes"]
+        return next(wish["started"] for wish in wishes if wish["id"] == wish_id)
+
+    async def test_the_start_follows_home_assistants_clock(self) -> None:
+        clock = datetime(2027, 3, 5, 6, 30, 0, 250000, tzinfo=UTC)
+        with patch.object(dt_util, "utcnow", lambda: clock):
+            wish_id = await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+            renewed = clock = clock + timedelta(minutes=30)
+            self.assertEqual(await self.started(wish_id), "2027-03-05T06:30:00.250000+00:00")
+            wish_id = await self.wish(slot="rule", look="off", address="stairs", source="stairs_motion")
+        self.assertEqual(await self.started(wish_id), renewed.isoformat())
+
+    async def test_a_hold_stored_by_an_earlier_release(self) -> None:
+        """The store as release 0.2.3 wrote it: the hold has its start, and the store keeps its form."""
+        store = json.loads((Path(__file__).parent / "stores" / "v0.2.3.json").read_text(encoding="utf-8"))
+        hold = store["data"]["wishes"][0]
+        await self.kill_and_start()
+        storage = self.config_dir / ".storage" / "tyc_lightdesk.wishes"
+        storage.write_text(json.dumps(store), encoding="utf-8")
+        await self.start_home()
+        self.assertEqual(await self.started(hold["id"]), "2026-12-22T17:05:11.250000+00:00")
+        self.assertEqual(
+            self.entity("stairs", "holder").attributes["holds"],
+            [{"source": "wall_dimmer", "start": "2026-12-22T17:05:11.250000+00:00", "end": None}],
+        )
+        written = json.loads(storage.read_text(encoding="utf-8"))
+        self.assertEqual((written["version"], set(written["data"])), (store["version"], set(store["data"])))
+        self.assertEqual(written["data"]["wishes"], [hold])
 
 
 class SentTests(RecordCase):

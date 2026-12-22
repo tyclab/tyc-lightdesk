@@ -77,6 +77,8 @@ class Control:
     slot: str
     by: str
     """Who carries a press of the control out: its own `bridge`, or the `engine`."""
+    held: str
+    """The lamps the hold covers: `lamps`, or a part of them."""
     card: bool
     """Whether a card, or any other control, asks the same press through the engine."""
     presence: str | None
@@ -100,6 +102,10 @@ class HandOff:
     """A room's fallback hold when its lit lamps report turning off from outside the engine."""
 
     room: str
+    lamps: str
+    """The lamps whose off starts the hold once all of them are off: the room, or a part of it."""
+    held: str
+    """The lamps the hold covers: `lamps`, or a part of them."""
     slot: str
     source: str
     look: str
@@ -232,6 +238,8 @@ LIGHT_STATE = vol.Schema(
 )
 HAND_OFF = vol.Schema(
     {
+        vol.Optional("lamps"): cv.string,
+        vol.Optional("held"): cv.string,
         vol.Required("slot"): cv.string,
         vol.Required("source"): cv.string,
         vol.Required("look"): cv.string,
@@ -315,6 +323,7 @@ CONTROL = vol.Schema(
         vol.Required("press"): _text,
         vol.Required("look"): cv.string,
         vol.Required("lamps"): cv.string,
+        vol.Optional("held"): cv.string,
         vol.Required("source"): cv.string,
         vol.Required("slot"): cv.string,
         vol.Required("by"): vol.In(["bridge", "engine"]),
@@ -558,13 +567,16 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         if (hand_off := room.get("hand_off")) is None:
             continue
         where = f"{found['rooms'][room_name][0]}: rooms.{room_name}.hand_off"
-        row_like = {
-            "slot": hand_off["slot"],
-            "look": hand_off["look"],
-            "lamps": room_name,
-            "source": hand_off["source"],
-        }
-        if not slots_twice and (reason := _row_misfits(tables, row_like)):
+        lamps = hand_off.get("lamps", room_name)
+        held = hand_off.get("held", lamps)
+        parts = [
+            f"{where}.{key}: {reason}"
+            for key, address, whole in (("lamps", lamps, room_name), ("held", held, lamps))
+            if (reason := _no_part(tables, address, whole))
+        ]
+        if parts:
+            reasons.extend(parts)
+        elif not slots_twice and (reason := _row_misfits(tables, {**hand_off, "lamps": held})):
             reasons.append(f"{where}: {reason}")
         if (look_obj := tables.looks.get(hand_off["look"])) is not None and not (
             look_obj.kind == "values" and not look_obj.body["state"]
@@ -572,6 +584,8 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             reasons.append(f"{where}.look: {hand_off['look']} is no off look of values")
         tables.hand_offs[room_name] = HandOff(
             room=room_name,
+            lamps=lamps,
+            held=held,
             slot=hand_off["slot"],
             source=hand_off["source"],
             look=hand_off["look"],
@@ -585,9 +599,17 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
         if press in presses:
             reasons.append(f"{where}: press {press[1]} of {press[0]} stands in controls.{presses[press]} already")
         presses.setdefault(press, name)
-        if not slots_twice and (reason := _row_misfits(tables, row)):
-            reasons.append(f"{where}: {reason}")
+        misfit = None if slots_twice else _row_misfits(tables, row)
+        if misfit:
+            reasons.append(f"{where}: {misfit}")
         hold = row.get("hold")
+        if (held := row.get("held")) is not None:
+            if hold is None:
+                reasons.append(f"{where}.held: the row takes no hold")
+            elif reason := _no_part(tables, held, row["lamps"]):
+                reasons.append(f"{where}.held: {reason}")
+            elif not (slots_twice or misfit) and (reason := _row_misfits(tables, {**row, "lamps": held})):
+                reasons.append(f"{where}.held: {reason}")
         tables.controls[name] = Control(
             name=name,
             event=row["event"],
@@ -597,6 +619,7 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             source=row["source"],
             slot=row["slot"],
             by=row["by"],
+            held=held or row["lamps"],
             card=row["card"],
             presence=hold["presence"] if hold else None,
             clear=hold["clear"].total_seconds() if hold else None,
@@ -604,6 +627,16 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
     if reasons:
         raise TablesError(reasons)
     return tables
+
+
+def _no_part(tables: Tables, address: str, whole: str) -> str | None:
+    """Why this address names no part of the lamps of `whole`, or None. A `whole` that is no address has its own
+    reason."""
+    if reason := tables.no_address(address):
+        return reason
+    lamps = tables.lamps(whole)
+    beyond = [lamp for lamp in tables.lamps(address) if lamps is not None and lamp not in lamps]
+    return f"{beyond[0]} is no lamp of {whole}" if beyond else None
 
 
 def _row_misfits(tables: Tables, row: dict) -> str | None:

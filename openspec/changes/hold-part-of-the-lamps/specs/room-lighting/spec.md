@@ -1,0 +1,137 @@
+# room-lighting Specification Delta
+
+## ADDED Requirements
+
+### Requirement: A part of a room can start its hold
+
+A `hand_off` MAY name under `lamps` a part of its room: an off of these lamps SHALL start the hold once all of them
+that Home Assistant can reach are off, whatever the room's other lamps show. Without the key it SHALL be the whole
+room.
+
+Met by: whoever writes a home's tables; a person at home.
+
+#### Scenario: An off beside a lit accent
+
+- **WHEN** the library's `hand_off` names the reading corner and holds the reading lamp, and an app switches the corner
+  off while the ceiling stays lit
+- **THEN** a hold covers the reading lamp, and a rule's look lights the ceiling and the shelf only
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: The accent's own off
+
+- **WHEN** the corner is dark, no hold stands, and an app switches the ceiling off
+- **THEN** no hold starts
+- Proof: `tests/test_holds.py`.
+
+### Requirement: A hold covers the lamps its row names
+
+A control row and a room's `hand_off` MAY name under `held` a part of their lamps: the hold SHALL cover that part,
+while all of the row's lamps confirm it. Without the key it SHALL cover them all. Tables whose keys do not fit SHALL be
+refused with the reason.
+
+Met by: whoever writes a home's tables; a person at home.
+
+#### Scenario: A press that holds a part
+
+- **WHEN** a row switches the library and holds the reading corner, and its control is pressed or a card asks the press
+- **THEN** all three lamps go off, the hold covers the corner, and a rule's look lights the ceiling only
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A second off while the hold stands
+
+- **WHEN** the shelf is lit by an app and switched off again while the hold on the reading lamp stands
+- **THEN** that hold goes on with its start
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: Keys that do not fit
+
+- **WHEN** the tables are reloaded with an unknown address, a lamp outside the room or outside the row's lamps, `held`
+  on a row without a hold, or a part of a scene that goes out whole
+- **THEN** each reload is refused with its reason
+- Proof: `tests/test_tables.py`.
+
+### Requirement: An off of a look's script is the engine's own
+
+A `light.turn_off` that a script sends which a look called SHALL start no `hand_off` hold, at once or later, whatever
+context the lamps report with. For an off of the engine or of such a script with a transition, neither SHALL the lamps'
+report at its end. A person's own call of the same script SHALL count as a person's.
+
+Met by: whoever writes a home's tables; a person at home.
+
+#### Scenario: A script that switches the stairs off later
+
+- **WHEN** a look starts a script that switches the stairs off at once, or after longer than an engine's off counts, or
+  in a fade
+- **THEN** no hold starts, and an app's off after that takes one
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A person starts the script
+
+- **WHEN** a person starts the same script
+- **THEN** the hold starts
+- Proof: `tests/test_holds.py`.
+
+### Requirement: A look that may not go again goes out once
+
+A look that may not go again and goes out whole SHALL go out once for its wish: not again at the end of a stream,
+handed in before or during it, at the end of a hold, when a lamp comes back, after a reload or after a restart. One
+that never went out SHALL go out once when it can.
+
+Met by: a home's rules; a person at home.
+
+#### Scenario: A scene handed during a film
+
+- **WHEN** a rule wishes such a scene for the library while a stream runs on the shelf, and the stream stops
+- **THEN** the scene went out at the hand-in and does not go out again
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A scene a hand kept waiting
+
+- **WHEN** a hand holds the reading lamp while a rule wishes such a scene, and lets go
+- **THEN** the scene goes out then, and not again after the next hold
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: A person's change after a refusal
+
+- **WHEN** the bridge refuses such a scene beside a stream, a person sets the ceiling, and the stream stops
+- **THEN** the scene is not sent over that change
+- Proof: `tests/test_streams.py`.
+
+### Requirement: A wish says when it started
+
+The engine SHALL give each wish's start, by Home Assistant's clock, in its record. A wish SHALL keep its start over a
+restart, and one stored by an earlier release SHALL have it too.
+
+Met by: a home's rules.
+
+#### Scenario: A hold from before the release
+
+- **WHEN** the engine starts on a store that release `0.2.3` wrote with a hold on the stairs
+- **THEN** the record and the stairs' holder give the time the hold began
+- Proof: `tests/test_record.py`.
+
+#### Scenario: A clock that is driven
+
+- **WHEN** Home Assistant's clock is set to a time and a wish is handed in
+- **THEN** the wish's start is that time
+- Proof: `tests/test_record.py`.
+
+### Requirement: The holder names its sources and its holds
+
+A room's holder SHALL always name each source that wins on a lamp of the room, with its looks, and each hold on a lamp
+of the room, with its source, its start and its end, also where the lamps are too many to list. It SHALL stay within
+what Home Assistant's recorder stores.
+
+Met by: a home's rules; a person at home.
+
+#### Scenario: A hold under the away mode
+
+- **WHEN** the away mode's wish wins on the stairs and the wall dimmer takes a hold there
+- **THEN** the stairs' holder names the away mode as the one source and the hold under `holds`, until the hold ends
+- Proof: `tests/test_record.py`.
+
+#### Scenario: A hall of 400 lamps
+
+- **WHEN** eighty sources each hold a part of a hall of 400 lamps and eighty wishes wait beneath them
+- **THEN** the recorder stores the holder's attributes with every source, its looks and every hold
+- Proof: `tests/test_record.py`.

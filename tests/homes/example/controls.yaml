@@ -24,3 +24,15 @@ controls:
     hold:
       presence: binary_sensor.library_presence
       clear: {minutes: 10}
+  library_most:
+    event: event.library_remote
+    press: long_release
+    look: "off"
+    lamps: library
+    held: reading_lamp # the hold leaves the other lamps to the rules; without held it covers the row's lamps
+    source: library_remote
+    slot: hand
+    by: engine
+    hold:
+      presence: binary_sensor.library_presence
+      clear: {minutes: 10}
