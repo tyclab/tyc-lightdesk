@@ -996,6 +996,16 @@ class ScriptOffTests(HandOffCase):
         await self.settle()
         self.assertIsNone(self.hold())
 
+    async def test_a_rules_own_fade_counts_from_its_call(self) -> None:
+        """A rule's off with a transition, not a look's: the grace is the call's, and does not wait for the end."""
+        self.silent()
+        fade = {"entity_id": "light.stairs", "transition": 3 * self.GRACE}
+        await self.hass.services.async_call("light", "turn_off", fade, blocking=True, context=Context())
+        await asyncio.sleep(1.2 * self.GRACE)
+        self.bridge_sets(STAIRS, "off")
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
     async def lit_during_the_fade(self, look: str) -> None:
         """The engine lights the stairs during their fade: an off after that and its grace is a hand's."""
         self.silent()
