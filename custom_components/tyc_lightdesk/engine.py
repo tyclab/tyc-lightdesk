@@ -4,17 +4,20 @@ The store is written at every change, so that a kill of Home Assistant keeps wha
 before Home Assistant has started: then each wish's condition is read, and every lamp whose winner differs from the
 wish last sent to it gets the winner's look.
 
-Each target (a bridge, a board; see `send.py`) has its own queue, worked off by its own task, so that a target that
-does not answer costs no other its call; a send to several targets together waits for each of their turns. A queued
-send is checked when it leaves its queue: it goes only to the lamps on which its wish still wins and that Home
-Assistant can reach. Its answer is read and recorded per target; a lamp counts as shown only when the send was answered
-as sent. A lamp Home Assistant cannot reach is not due; when it comes back from unavailable, or its uptime falls, it
-gets the look that wins on it then. A scene or a select that comes back lets the looks that waited for it go out.
+Each target (a bridge, a board; see `send.py`) has its own queue and takes one send at a time, so that a target that
+does not answer costs no other its call; a send to several targets together starts once all of them are free, and
+holds none of them while it waits. A queued send is checked when it leaves its queue: it goes only to the lamps on
+which its wish still wins and that Home Assistant can reach. Its answer is read and recorded per target; a lamp counts
+as shown only when the send was answered as sent, or got no answer and its look may not go again. A look that did not
+go out is tried again a few times, and not over a change from outside. A lamp Home Assistant cannot reach is not due;
+when it comes back from unavailable, or its uptime falls, it gets the look that wins on it then. A scene or a select
+that comes back lets the looks that waited for it go out.
 
-A command (a step, a toggle, a recall or a signal) is split by target and waits in the same queues, ahead of the
-sends there. It is checked when it leaves a queue, sent once if it still applies, and otherwise dropped; it is not
-stored, so a restart never sends it again. A toggle, or a step that carries the caller's amount, to a room that names
-its group goes to the group in one call where it reaches the whole room.
+A command (a step, a toggle, a recall or a signal) is split by target and waits in the same queues, ahead of the sends
+there; two commands for the same lamp run in the order they were handed in. It is checked when it leaves a queue, sent
+once if it still applies, and otherwise dropped; it is not stored, so a restart never sends it again. A toggle, or a
+step that carries the caller's amount, to a room that names its group goes to the group in one call where it reaches
+the whole room.
 
 A hand is a row of the control table, or a room's `hand_off` fallback for lit lamps turned off from outside. A press
 is a new event of the row's control and kind; when the row's lamps report what the row causes, the press takes a hold:
@@ -40,7 +43,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -75,6 +78,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
 from .send import (
+    NO_ANSWER,
     OWN_CONTEXTS,
     REFUSED,
     SENT,
@@ -125,6 +129,10 @@ ATTRIBUTES = 8192
 RETRY_BASE = 5.0
 RETRY_CAP = 60.0
 """Exponential backoff bounds after a repeated send refusal or timeout on the same target."""
+RETRIES = 5
+"""Times a look or a kept picture that did not go out is tried again: over about 80 seconds, then no more by itself."""
+COMMAND_LIMIT = 30.0
+"""Seconds a command waits at most unless it says otherwise: longer than two calls that get no answer ahead of it."""
 OBSERVED_DOMAINS = ("light", "scene", "hue", "select", "wled", "rest_command")
 SIGNAL = "tyc_lightdesk_changed"
 """Sent when a winner, a wait or a send changed: the entities write their state."""
@@ -230,13 +238,28 @@ class Press:
     sent: bool = True
 
 
+Item = LookSend | LevelSend | DarkSend | PictureSend | Part
+
+
 @dataclass
 class Queue:
-    """One target's queue: commands go ahead of sends."""
+    """One target's queue, each item with its number in the order they were handed in: commands go ahead of sends."""
 
-    commands: deque[Part] = field(default_factory=deque)
-    sends: deque[LookSend | LevelSend | DarkSend | PictureSend] = field(default_factory=deque)
-    task: asyncio.Task | None = None
+    commands: deque[tuple[int, Part]] = field(default_factory=deque)
+    sends: deque[tuple[int, LookSend | LevelSend | DarkSend | PictureSend]] = field(default_factory=deque)
+
+
+@dataclass(frozen=True)
+class Failure:
+    """A look, a kept level or a kept picture that did not go out, and when it may be tried again."""
+
+    count: int
+    until: float
+    """The loop time before which no decision tries it again; infinite once its tries are used up."""
+    lamps: tuple[str, ...]
+    at: float
+    late: bool
+    """Whether its calls may still change the lamps: one got no answer, or an action's own steps are not seen."""
 
 
 @dataclass(frozen=True)
@@ -337,6 +360,15 @@ class Lightdesk:
         self.started = False
         self.store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY)
         self.queues: dict[str, Queue] = {}
+        self.handed = 0
+        """The number of the last item put in a queue."""
+        self.commands: dict[int, Part] = {}
+        """By their number, the commands' parts that wait or run."""
+        self.busy: set[str] = set()
+        """The targets a send runs on."""
+        self.turn_waits: list[tuple[str, asyncio.Future[None]]] = []
+        """Sends that run and wait for one more target."""
+        self.kicked = False
         self.queued: set[tuple[str, str]] = set()
         self.level_queued: set[str] = set()
         self.sent: dict[str, Record] = {}
@@ -362,10 +394,9 @@ class Lightdesk:
         self.levels: dict[str, PendingLevel] = {}
         """Per lamp, a pending pre-override level waiting to be restored."""
         self.pictures: dict[str, PictureSend] = {}
-        """Per lamp, the picture a released stream gives back, until it has gone out: no look of its wish goes to the
-        lamp before it, and where that look goes out whole and is on its way, the picture follows it."""
-        self.turns: dict[str, asyncio.Lock] = {}
-        """Per target, its turn: held by the send that runs on it."""
+        """Per lamp, the picture a released stream gives back, stored until it has gone out: no look of its wish goes
+        to the lamp before it, and where that look goes out whole and is on its way, the picture follows it."""
+        self.picture_queued: set[str] = set()
         self.dropped: list[Wish] = []
         """Wishes dropped at the setup, whose kept levels go back once Home Assistant has started."""
         self.reservations: dict[str, Reservation] = {}
@@ -388,8 +419,11 @@ class Lightdesk:
         self.pending_outside: dict[str, tuple[int, Callable[[], object]]] = {}
         """Per lamp, a level an outside report changed it to, waiting to be read as a hand's, and the cancel of that
         wait. No level restore goes to the lamp while it waits."""
+        self.booting: dict[str, float] = {}
+        """Per lamp whose uptime fell before the lamp reported, the loop time until which an unexpected level it reports
+        is its boot level."""
         self.signaling: set[str] = set()
-        self.failures: dict[tuple[str, str], tuple[int, float]] = {}
+        self.failures: dict[tuple[str, str], Failure] = {}
         self.retry_timers: dict[tuple[str, str], CALLBACK_TYPE] = {}
         self.send_gen = 0
         self.shown_gen: dict[str, int] = {}
@@ -423,6 +457,7 @@ class Lightdesk:
         self.expected_brightness = {
             lamp: vals for lamp, vals in self.expected_brightness.items() if lamp in lamps and vals
         }
+        self.pictures = {lamp: item for lamp, item in self.pictures.items() if lamp in lamps}
         for lamp in list(self.pending_outside):
             if lamp not in lamps:
                 self._cancel_outside(lamp)
@@ -474,6 +509,10 @@ class Lightdesk:
             for lamp, raw in raw_levels.items():
                 if self.tables.room_of(lamp) is not None and (pending := PendingLevel.from_dict(raw)) is not None:
                     self.levels[lamp] = pending
+        raw_pictures = data.get("pictures")
+        for lamp, raw in raw_pictures.items() if isinstance(raw_pictures, dict) else ():
+            if self.tables.room_of(lamp) is not None and isinstance(raw, dict) and isinstance(raw.get("picture"), dict):
+                self.pictures[lamp] = PictureSend(lamp, raw["picture"], raw.get("after"))
         raw_expected = data.get("expected_brightness")
         if isinstance(raw_expected, dict):
             for lamp, raw_vals in raw_expected.items():
@@ -535,8 +574,7 @@ class Lightdesk:
         self._watch()
         self._decide(self.dropped)
         self.dropped = []
-        for target, queue in self.queues.items():
-            self._kick(target, queue)
+        self._kick()
         await self._save()
 
     def _data(self) -> dict[str, Any]:
@@ -552,6 +590,7 @@ class Lightdesk:
                 if vals and self.tables.room_of(lamp) is not None
             },
             "reservations": [reservation.as_dict() for reservation in self.reservations.values()],
+            "pictures": {lamp: {"picture": item.picture, "after": item.after} for lamp, item in self.pictures.items()},
         }
 
     async def _save(self) -> None:
@@ -561,20 +600,36 @@ class Lightdesk:
 
     def _in_backoff(self, key: tuple[str, str]) -> bool:
         entry = self.failures.get(key)
-        return entry is not None and entry[1] > self.hass.loop.time()
+        return entry is not None and entry.until > self.hass.loop.time()
 
     @callback
-    def _note_failure(self, key: tuple[str, str], *, immediate: bool = False) -> None:
-        count = self.failures.get(key, (0, 0.0))[0] + 1
+    def _note_failure(
+        self,
+        key: tuple[str, str],
+        lamps: tuple[str, ...],
+        *,
+        immediate: bool = False,
+        late: bool = False,
+        owed: bool = False,
+    ) -> None:
+        """Back off, and try again by itself; RETRIES times, or without end what stays `owed`."""
+        count = self.failures[key].count + 1 if key in self.failures else 1
+        now = self.hass.loop.time()
+        if not owed and count > RETRIES:
+            LOGGER.warning("%s is not tried again by itself: %d sends did not go out", " ".join(key), count)
+            self._clear_failure(key)
+            self.failures[key] = Failure(count, math.inf, lamps, now, late)
+            return
         if not immediate and count < 2:
             # A first refusal backs nothing off: the next decision may try again at once, and without one a retry
             # comes after RETRY_BASE.
             delay = RETRY_BASE
-            self.failures[key] = (count, 0.0)
+            until = 0.0
         else:
             exponent = count - 1 if immediate else count - 2
             delay = min(RETRY_CAP, RETRY_BASE * (2**exponent))
-            self.failures[key] = (count, self.hass.loop.time() + delay)
+            until = now + delay
+        self.failures[key] = Failure(count, until, lamps, now, late)
         if cancel := self.retry_timers.pop(key, None):
             cancel()
 
@@ -601,6 +656,63 @@ class Lightdesk:
                 self._clear_failure(key)
                 cleared = True
         return cleared
+
+    @callback
+    def _clear_failures_naming(self, entity_id: str) -> bool:
+        """A scene or a select changed: the looks that name it may go again. Not a look that is on its way, whose own
+        call may have changed it; nor another look on its target, which a recall in another room says nothing about."""
+        cleared = False
+        for key, failure in list(self.failures.items()):
+            if (wish := self.wishes.get(key[0])) is None or any(
+                (wish.id, lamp) in self.queued for lamp in failure.lamps
+            ):
+                continue
+            if entity_id in look_entities(self.tables.looks[wish.look]):
+                self._clear_failure(key)
+                cleared = True
+        return cleared
+
+    @callback
+    def _changed_outside(self, lamps: tuple[str, ...], state: State | None = None) -> None:
+        """The lamps changed after a look or a picture for them did not go out: it is not sent over that change. Its
+        lamps count as showing it, as when the change had come after it went out. `state`: what a lamp reported; None
+        for a command the engine carried out."""
+        dropped = False
+        for key, failure in list(self.failures.items()):
+            holder, _ = key
+            changed = [lamp for lamp in lamps if lamp in failure.lamps]
+            if holder == "level" or not changed:
+                continue
+            if (
+                state is not None
+                and failure.late
+                and state.context.user_id is None
+                and self.hass.loop.time() - failure.at < RECENT
+            ):
+                continue  # what the calls themselves may have brought about
+            if holder == "picture":
+                self.pictures.pop(changed[0], None)
+            elif holder in self.wishes and any(self.decision.winners.get(lamp) == holder for lamp in changed):
+                for lamp in failure.lamps:
+                    if self.decision.winners.get(lamp) == holder:
+                        self.shown[lamp] = holder
+                        self.last_wish_sent[lamp] = holder
+                self.wishes[holder].sent_to.update(failure.lamps)
+            else:
+                continue
+            LOGGER.info("%s changed from outside: %s is not tried again", ", ".join(changed), " ".join(key))
+            self._clear_failure(key)
+            dropped = True
+        if dropped:
+            self._decide()
+            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    @callback
+    def _clear_failures_beneath(self, holder: str, lamps: tuple[str, ...]) -> None:
+        """Another look went out to the lamps: a look that did not go out before it may be tried anew after it."""
+        for key, failure in list(self.failures.items()):
+            if key[0] not in ("level", "picture", holder) and set(failure.lamps) & set(lamps):
+                self._clear_failure(key)
 
     @callback
     def _clear_all_failures(self) -> None:
@@ -846,6 +958,27 @@ class Lightdesk:
                 self._put(self._target(look, due), LookSend(wish_id, due))
         for lamp in list(self.levels):
             self._schedule_level(lamp)
+        for item in list(self.pictures.values()):
+            self._schedule_picture(item)
+
+    @callback
+    def _schedule_picture(self, item: PictureSend) -> None:
+        """Queue a kept picture, after its winner's look where that is on its way."""
+        if item.lamp in self.picture_queued or (item.after, item.lamp) in self.queued:
+            return
+        if not reachable(self.hass, item.lamp):
+            if self._gives_way(item):
+                del self.pictures[item.lamp]
+            return
+        if self._in_backoff(("picture", item.lamp)):
+            return
+        self.picture_queued.add(item.lamp)
+        self._put(target_of(self.hass, item.lamp), item)
+
+    def _gives_way(self, item: PictureSend) -> bool:
+        """Whether the lamp gets its winner's look where its picture does not go out."""
+        wish = self.wishes.get(item.after) if item.after else None
+        return wish is not None and self.tables.looks[wish.look].again
 
     @callback
     def _schedule_level(self, lamp: str) -> None:
@@ -970,47 +1103,93 @@ class Lightdesk:
         return " ".join(sorted({target_of(self.hass, lamp) for lamp in lamps}))
 
     @callback
-    def _put(self, target: str, item: LookSend | LevelSend | DarkSend | PictureSend | Part) -> None:
+    def _put(self, target: str, item: Item) -> None:
         queue = self.queues.setdefault(target, Queue())
+        self.handed += 1
         if isinstance(item, Part):
-            queue.commands.append(item)
+            self.commands[self.handed] = item
+            queue.commands.append((self.handed, item))
         else:
-            queue.sends.append(item)
-        self._kick(target, queue)
+            queue.sends.append((self.handed, item))
+        self._kick()
 
     @callback
-    def _kick(self, target: str, queue: Queue) -> None:
-        if self.started and (queue.commands or queue.sends) and (queue.task is None or queue.task.done()):
-            queue.task = self.hass.async_create_task(
-                self._drain(target, queue), f"tyc_lightdesk queue {target}", eager_start=False
-            )
+    def _kick(self) -> None:
+        if self.started and not self.kicked:
+            self.kicked = True
+            self.hass.async_create_task(self._start_soon(), "tyc_lightdesk queues", eager_start=False)
 
-    async def _drain(self, target: str, queue: Queue) -> None:
-        while queue.commands or queue.sends:
-            item = queue.commands.popleft() if queue.commands else queue.sends.popleft()
-            try:
-                async with self._turn(target):
-                    if isinstance(item, LookSend):
-                        await self._send_look(target, item)
-                    elif isinstance(item, LevelSend):
-                        await self._send_level(target, item)
-                    elif isinstance(item, DarkSend):
-                        await self._send_dark(target, item)
-                    elif isinstance(item, PictureSend):
-                        await self._send_picture(target, item)
-                    else:
-                        await self._run(target, item)
-            except Exception:
-                LOGGER.exception("Send %s to %s failed", item, target)
+    async def _start_soon(self) -> None:
+        self.kicked = False
+        self._start_free()
+
+    @callback
+    def _start_free(self) -> None:
+        """Start what may run now: per queue whose targets are all free its next item, commands first and then the
+        older first. A send to several targets takes them all at once or none, so that it holds no free target up."""
+        for wait in list(self.turn_waits):
+            target, turn = wait
+            if turn.cancelled():
+                self.turn_waits.remove(wait)
+            elif target not in self.busy:
+                self.busy.add(target)
+                self.turn_waits.remove(wait)
+                turn.set_result(None)
+        ready = []
+        for target, queue in self.queues.items():
+            if queue.commands and not self._behind(*queue.commands[0]):
+                ready.append((False, queue.commands[0][0], target, queue.commands))
+            elif queue.sends:
+                ready.append((True, queue.sends[0][0], target, queue.sends))
+        for _, number, target, items in sorted(ready, key=lambda entry: entry[:2]):
+            if self.busy.isdisjoint(targets := target.split(" ")):
+                self.busy.update(targets)
+                _, item = items.popleft()
+                self.hass.async_create_task(
+                    self._work(target, number, item), f"tyc_lightdesk send {target}", eager_start=False
+                )
+
+    def _behind(self, number: int, part: Part) -> bool:
+        """Whether an older command for a lamp of this one still waits or runs, on whichever targets."""
+        lamps = set(part.lamps)
+        return any(
+            older < number and other.command is not part.command and not lamps.isdisjoint(other.lamps)
+            for older, other in self.commands.items()
+        )
+
+    async def _work(self, target: str, number: int, item: Item) -> None:
+        try:
+            if isinstance(item, LookSend):
+                await self._send_look(target, item)
+            elif isinstance(item, LevelSend):
+                await self._send_level(target, item)
+            elif isinstance(item, DarkSend):
+                await self._send_dark(target, item)
+            elif isinstance(item, PictureSend):
+                await self._send_picture(target, item)
+            else:
+                await self._run(target, item)
+        except Exception:
+            LOGGER.exception("Send %s to %s failed", item, target)
+        finally:
+            self.busy.difference_update(target.split(" "))
+            self.commands.pop(number, None)
+        self._start_free()
 
     @asynccontextmanager
     async def _turn(self, target: str):
-        """Hold the turn of each target a queue sends to: a send to several targets together waits until it has all
-        of theirs, so that no send to one of them overtakes it."""
-        async with AsyncExitStack() as stack:
-            for part in sorted(target.split(" ")):
-                await stack.enter_async_context(self.turns.setdefault(part, asyncio.Lock()))
+        """Hold one more target during a send that runs."""
+        if target in self.busy:
+            turn: asyncio.Future[None] = self.hass.loop.create_future()
+            self.turn_waits.append((target, turn))
+            await turn
+        else:
+            self.busy.add(target)
+        try:
             yield
+        finally:
+            self.busy.discard(target)
+            self._start_free()
 
     @callback
     def _stamp_before_send(
@@ -1034,7 +1213,7 @@ class Lightdesk:
 
     @callback
     def _commit_expected_brightness(self, explicit: list[int], turns_off: bool, lamps: tuple[str, ...]) -> None:
-        """Commit expected device brightnesses once a live send succeeds or a shadow send is recorded."""
+        """Commit the brightnesses a live send may have brought about, or a recorded shadow send would have."""
         for lamp in lamps:
             cur = self._current_device_brightness(lamp)
             if explicit:
@@ -1086,8 +1265,12 @@ class Lightdesk:
                     self.sending[lamp] = count
                 else:
                     self.sending.pop(lamp, None)
-        if answer.answer == SENT:
+        # A call that was refused or got no answer may have changed the lamps all the same.
+        if explicit or answer.answer != REFUSED:
             self._commit_expected_brightness(explicit, turns_off, lamps)
+        if explicit and answer.answer == SENT:
+            for lamp in lamps:
+                self.booting.pop(lamp, None)  # its boot level is overwritten
         return self._record(target, calls, lamps, by, answer, look)
 
     async def _send_look_to(
@@ -1099,6 +1282,7 @@ class Lightdesk:
         automatic: bool = True,
         each: bool = False,
         prepared: list[Call] | None = None,
+        sent_calls: list[Call] | None = None,
     ) -> Answer:
         """Send a look: a template in its action calls that cannot be rendered now refuses the send."""
         if prepared is None:
@@ -1110,7 +1294,7 @@ class Lightdesk:
                 return self._record(target, [], lamps, by, Answer(REFUSED, why), look.name)
         else:
             calls = prepared
-        return await self._send(target, calls, lamps, by, automatic, each, look.kind != "values", look.name)
+        return await self._send(target, calls, lamps, by, automatic, each, look.kind != "values", look.name, sent_calls)
 
     def _record(
         self, target: str, calls: list[Call], lamps: tuple[str, ...], by: str, answer: Answer, look: str | None
@@ -1212,7 +1396,7 @@ class Lightdesk:
                 self.levels.pop(lamp, None)
             self._clear_failure(("level", lamp))
             return True
-        self._note_failure(("level", lamp), immediate=True)
+        self._note_failure(("level", lamp), (lamp,), immediate=True, owed=True)
         return False
 
     async def _send_look(self, target: str, item: LookSend) -> None:
@@ -1228,12 +1412,14 @@ class Lightdesk:
             await self._save()
 
     async def _send_look_now(self, target: str, item: LookSend) -> Wish | None:
-        """Answers the wish whose look was sent."""
+        """Answers the wish whose look was sent, or that ended or lost while its send was under way."""
         wish = self.wishes.get(item.wish)
         showing = self.decision.shows.get(item.wish, ())
         lamps = tuple(lamp for lamp in item.lamps if lamp in showing)
         if wish is None or not lamps:
             return None
+        if all(self.shown.get(lamp) == wish.id for lamp in lamps):
+            return None  # a change from outside took the place of its retry while it waited
         look = self.tables.looks[wish.look]
         if reason := gone(self.hass, look):
             if self.gone.get(wish.id) != reason:
@@ -1258,17 +1444,12 @@ class Lightdesk:
         except HomeAssistantError as err:
             why = f"look {look.name}: {err.__cause__ or err}"
             self._record(target, [], lamps, f"wish {wish.id} of {wish.source}", Answer(REFUSED, why), look.name)
-            self._note_failure(fail_key)
+            self._note_failure(fail_key, lamps)
             return None
         sets_level = _calls_set_level(look, calls)
         turns_off = _calls_turn_off(look, calls)
-        pre_levels: dict[str, int] = {}
-        pre_live: dict[str, bool] = {}
         if wish.keep_level:
-            for lamp in lamps:
-                pre_live[lamp] = self._has_live_debt(lamp)
-                if lamp not in wish.kept and (captured := self._capture_level(lamp)) is not None:
-                    pre_levels[lamp] = captured
+            await self._keep_levels(wish, lamps)
         held_targets = set(target.split(" "))
         if not wish.keep_level and not sets_level and not turns_off:
             for lamp in lamps:
@@ -1279,25 +1460,33 @@ class Lightdesk:
                     else:
                         async with self._turn(lamp_target):
                             await self._deliver_wled_level(lamp, off_target=False)
+        if not set(lamps) <= set(self.decision.shows.get(wish.id, ())):
+            return wish  # it ended or lost while its levels were stored or a restore was on its way
         self.send_gen += 1
         gen = self.send_gen
-        answer = await self._send_look_to(target, look, lamps, f"wish {wish.id} of {wish.source}", prepared=calls)
-        if answer.answer not in (SENT, SHADOW):
-            self._note_failure(fail_key)
+        made: list[Call] = []
+        by = f"wish {wish.id} of {wish.source}"
+        answer = await self._send_look_to(target, look, lamps, by, prepared=calls, sent_calls=made)
+        # A look that may not go again counts as sent once its last call was made, answered or not.
+        whole = not look.again and len(made) == len(calls) - 1
+        if answer.answer == REFUSED or (answer.answer == NO_ANSWER and not whole):
+            # Nobody knows what the lamps show now: no look counts as shown on them.
+            for lamp in lamps:
+                if gen >= self.shown_gen.get(lamp, 0):
+                    self.shown_gen[lamp] = gen
+                    self.shown.pop(lamp, None)
+            await self._save()
+            if wish.id not in self.wishes:
+                return wish
+            self._note_failure(fail_key, lamps, late=answer.answer == NO_ANSWER or look.kind == "actions")
             return None
         self._clear_failure(fail_key)
+        self._clear_failures_beneath(wish.id, lamps)
         if answer.answer == SHADOW:
             # Held back by a room in shadow: shown there only, and it goes to its other lamps once none is in shadow.
             lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
             showing = tuple(lamp for lamp in showing if self.tables.room_of(lamp) in self.tables.shadow)
-        if wish.keep_level:
-            for lamp in lamps:
-                if lamp in pre_levels and lamp not in wish.kept:
-                    wish.kept[lamp] = pre_levels[lamp]
-                if (answer.answer == SENT or pre_live.get(lamp)) and lamp in wish.kept:
-                    wish.live_kept.add(lamp)
-                self.levels.pop(lamp, None)
-        elif sets_level:
+        if sets_level and not wish.keep_level:
             for lamp in lamps:
                 self._consume_level(lamp, shadow=(answer.answer == SHADOW))
         for lamp in lamps:
@@ -1321,11 +1510,25 @@ class Lightdesk:
                     self._consume_level(lamp, shadow=(answer.answer == SHADOW))
                 else:
                     self._schedule_level(lamp)
-            if (picture := self.pictures.get(lamp)) is not None and picture.after == wish.id:
-                self._put(target_of(self.hass, lamp), picture)
         # A look that goes out whole went out once for all its lamps, also those Home Assistant could not reach.
         wish.sent_to.update(lamps if look.kind == "values" else showing)
         return wish
+
+    async def _keep_levels(self, wish: Wish, lamps: tuple[str, ...]) -> None:
+        """Take over and store the lamps' own levels before the wish's first call: a call that is refused, late or cut
+        by a kill may have changed them. With a lamp in shadow the look is held back and only those lamps count."""
+        shaded = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
+        before = (dict(wish.kept), set(wish.live_kept))
+        for lamp in shaded or lamps:
+            live = not shaded or self._has_live_debt(lamp)
+            if lamp not in wish.kept and (level := self._capture_level(lamp)) is not None:
+                wish.kept[lamp] = level
+            if live and lamp in wish.kept:
+                wish.live_kept.add(lamp)
+            self.levels.pop(lamp, None)
+            self.last_wish_sent[lamp] = wish.id
+        if (wish.kept, wish.live_kept) != before:
+            await self._save()
 
     async def _send_level(self, target: str, item: LevelSend) -> None:
         """Deliver a pending level restore if still owed to the lamp's current winner."""
@@ -1383,7 +1586,7 @@ class Lightdesk:
             if self._consume_level(lamp, shadow=True):
                 await self._save()
         else:
-            self._note_failure(("level", lamp), immediate=True)
+            self._note_failure(("level", lamp), (lamp,), immediate=True, owed=True)
 
     async def _send_dark(self, target: str, item: DarkSend) -> None:
         """As for a look, the engine decides again once the off went out: the reservation may have ended while it was
@@ -1406,32 +1609,39 @@ class Lightdesk:
             if gen >= self.shown_gen.get(lamp, 0):
                 self.shown_gen[lamp] = gen
                 self.shown[lamp] = item.reservation
+        self._clear_failures_beneath(item.reservation, lamps)
         self._decide()
         await self._save()
 
     async def _send_picture(self, target: str, item: PictureSend) -> None:
         """A kept picture goes out while its lamp is in the tables and the wish it was kept beside still wins. Then the
-        engine decides again: where the picture did not go out, the lamp gets the look of its winner."""
+        engine decides again: a picture that did not go out gives way to its winner's look, or, where that may not go
+        again or nothing wins, is tried again as a look is."""
+        lamp, key = item.lamp, ("picture", item.lamp)
         try:
-            if (
-                self.tables.room_of(item.lamp) is None
-                or self.decision.winners.get(item.lamp) != item.after
-                or not reachable(self.hass, item.lamp)
-            ):
+            if self.pictures.get(lamp) is not item or not reachable(self.hass, lamp):
                 return
             values = {key: value for key, value in item.picture.items() if key != "state"}
             action = "turn_on" if item.picture["state"] == STATE_ON else "turn_off"
-            calls: list[Call] = [("light", action, values, {"entity_id": [item.lamp]})]
+            calls: list[Call] = [("light", action, values, {"entity_id": [lamp]})]
             self.send_gen += 1
             gen = self.send_gen
-            answer = await self._send(target, calls, (item.lamp,), "a kept picture")
-            if answer.answer in (SENT, SHADOW) and item.after is not None and gen >= self.shown_gen.get(item.lamp, 0):
-                self.shown_gen[item.lamp] = gen
-                self.shown[item.lamp] = item.after
+            answer = await self._send(target, calls, (lamp,), "a kept picture")
+            if answer.answer in (SENT, SHADOW):
+                self._clear_failure(key)
+                if item.after is not None and gen >= self.shown_gen.get(lamp, 0):
+                    self.shown_gen[lamp] = gen
+                    self.shown[lamp] = item.after
+            elif self.pictures.get(lamp) is item and not self._gives_way(item):
+                self._note_failure(key, (lamp,), immediate=True, late=answer.answer == NO_ANSWER)
+                if self.failures[key].until < math.inf:
+                    return
+                self._clear_failure(key)
+            if self.pictures.get(lamp) is item:
+                del self.pictures[lamp]
         finally:
-            if self.pictures.get(item.lamp) is item:
-                del self.pictures[item.lamp]
-        self._decide()
+            self.picture_queued.discard(lamp)
+            self._decide()
         await self._save()
 
     # Streams
@@ -1493,7 +1703,10 @@ class Lightdesk:
                 # Do not capture an earlier unkept arm's own darkness as the pre-stream picture.
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
-                if (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF):
+                if (owed := self.pictures.get(lamp)) is not None:
+                    # Still dark by the stream before: what it showed before that one.
+                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": owed.picture}
+                elif (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF):
                     reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": picture_of(state)}
         self.reservations[source] = reservation
         LOGGER.info(
@@ -1572,19 +1785,15 @@ class Lightdesk:
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
-        given = []
         for lamp, kept in reservation.picture.items() if restore else ():
             after = self.decision.winners.get(lamp)
             if self.shown.get(lamp) != reservation.id or after != kept["winner"]:
                 continue
             if after is not None and after not in self.wishes:
                 continue
+            self._clear_failure(("picture", lamp))
             self.pictures[lamp] = PictureSend(lamp, kept["state"], after)
-            given.append(lamp)
         self._decide()
-        for lamp in given:
-            if (picture := self.pictures.get(lamp)) is not None and (picture.after, lamp) not in self.queued:
-                self._put(target_of(self.hass, lamp), picture)
 
     def why_waiting(self) -> dict[str, dict[str, str]]:
         """Per wish, the lamps of its address it does not show, and why."""
@@ -2002,6 +2211,14 @@ class Lightdesk:
             if not new.attributes.get(ATTR_RESTORED):
                 self.away.add(lamp)
             return
+        if (
+            (lamp in self.away or old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN))
+            and lamp not in self.sending
+            and (cur := self._current_device_brightness(lamp)) is not None
+        ):
+            # The level it comes back with is its own, not a hand's.
+            self.booting.pop(lamp, None)
+            self.expected_brightness[lamp] = {cur}
         if lamp in self.away:
             self.away.discard(lamp)
             self._clear_failures_for(lamp)
@@ -2017,10 +2234,17 @@ class Lightdesk:
             and not old.attributes.get(ATTR_RESTORED)
             and not new.attributes.get(ATTR_RESTORED)
         ):
+            booting = self.booting.get(lamp, -math.inf) >= self.hass.loop.time()
             if new.state == STATE_ON:
                 self._check_outside_brightness(lamp, old, new)
             elif new.state == STATE_OFF and old.state == STATE_ON and room in self.tables.hand_offs:
                 self._check_hand_off(self.tables.hand_offs[room], new)
+            if (
+                lamp not in self.sending
+                and not booting
+                and (new.state, new.attributes.get("brightness")) != (old.state, old.attributes.get("brightness"))
+            ):
+                self._changed_outside((lamp,), new)
 
     def _uptime_sensors(self, lamp: str) -> set[str]:
         """The uptime sensors that watch a lamp."""
@@ -2072,6 +2296,9 @@ class Lightdesk:
         if val in expected:
             if len(expected) > 1:
                 self.expected_brightness[lamp] = {val}
+            return
+        if self.booting.pop(lamp, -math.inf) >= self.hass.loop.time():
+            self.expected_brightness[lamp] = {val}
             return
         self._await_outside(lamp, val)
 
@@ -2196,14 +2423,9 @@ class Lightdesk:
         for it go out."""
         entity_id = event.data["entity_id"]
         old, new = event.data["old_state"], event.data["new_state"]
-        cleared = self._clear_failures_for(entity_id)
-        if (
-            old is None
-            or old.state == STATE_UNAVAILABLE
-            or (new is not None and new.state == STATE_UNAVAILABLE)
-            or self.gone
-            or cleared
-        ):
+        back = old is None or old.state == STATE_UNAVAILABLE
+        cleared = self._clear_failures_for(entity_id) if back else self._clear_failures_naming(entity_id)
+        if back or (new is not None and new.state == STATE_UNAVAILABLE) or self.gone or cleared:
             self._decide()
 
     @callback
@@ -2228,6 +2450,9 @@ class Lightdesk:
                     self._confirm_soon(lamp, waiting[0])
             return
         for lamp in lamps:
+            if lamp not in self.pending_outside:
+                # The lamp has not reported since the reboot: Home Assistant still holds the level from before it.
+                self.booting[lamp] = self.hass.loop.time() + UPTIME_WAIT
             self._cancel_outside(lamp)
             if (cur := self._current_device_brightness(lamp)) is not None:
                 self.expected_brightness[lamp] = {cur}
@@ -2369,7 +2594,7 @@ class Lightdesk:
         address: str,
         source: str,
         check: str | None = None,
-        limit: float = 10,
+        limit: float = COMMAND_LIMIT,
         step: str | None = None,
         direction: str | None = None,
         amount: int | None = None,
@@ -2402,7 +2627,7 @@ class Lightdesk:
         address: str,
         source: str,
         check: str | None = None,
-        limit: float = 10,
+        limit: float = COMMAND_LIMIT,
         step: str | None = None,
         direction: str | None = None,
         amount: int | None = None,
@@ -2597,6 +2822,8 @@ class Lightdesk:
                 if dropped_any:
                     await self._save()
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
+            if answer.answer == SENT:
+                self._changed_outside(lamps)
             return answer.answer in (SENT, SHADOW)
         if calls:
             sent_calls: list[Call] = []
@@ -2630,6 +2857,8 @@ class Lightdesk:
                 if dropped_any:
                     await self._save()
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
+            if answer.answer == SENT:
+                self._changed_outside(lamps)
             return answer.answer in (SENT, SHADOW)
         return False
 

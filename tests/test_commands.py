@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from unittest.mock import patch
 
 import probatio
 from homeassistant.exceptions import ServiceValidationError
@@ -508,7 +509,8 @@ class KeptLevelTests(CommandCase):
     async def test_two_ends_that_pass_while_home_assistant_starts(self) -> None:
         """Both ends are still to come when the engine is set up and have passed when Home Assistant has started."""
         self.lamp("light.atelier_board", 200)
-        until = (dt_util.utcnow() + timedelta(seconds=0.3)).isoformat()
+        end = dt_util.utcnow() + timedelta(minutes=5)
+        until = end.isoformat()
         await self.wish(
             slot="hand", look="warm_low", address="board", source="wall_dimmer", keep_level=True, until=until
         )
@@ -519,9 +521,9 @@ class KeptLevelTests(CommandCase):
         self.lamp("light.atelier_board", 60)
         self.assertTrue(await self.setup_engine())
         self.assertEqual(len(self.desk.wishes), 2)
-        await asyncio.sleep(0.4)
-        await self.start()
-        await self.settle()
+        with patch.object(dt_util, "utcnow", return_value=end + timedelta(seconds=1)):
+            await self.start()
+            await self.settle()
         self.assertEqual(self.desk.wishes, {})
         self.assertEqual(self.calls.take(), [])
         await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")

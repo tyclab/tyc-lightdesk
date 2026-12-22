@@ -256,7 +256,7 @@ The engine sends a lamp the look of its winner when the winner changes. When the
 gets nothing: it goes off only by a wish for off. Each send waits in its target's queue and is checked when it leaves
 it: it goes only to the lamps on which its wish still wins.
 
-A wish may keep the level (`keep_level: true`): before its look first goes to a lamp, the engine stores the lamp's
+A wish may keep the level (`keep_level: true`): before its look's first call, the engine stores the lamp's
 brightness (on a WLED board, its coordinator's master brightness whether lit or dark, otherwise a lit lamp's
 attribute), and gives it back as a persisted pending restore when the wish ends and a look without an explicit level
 wins, surviving stream reservations, restarts, refused writes and winner changes, and waiting while no wish wins. On a
@@ -267,8 +267,9 @@ lights and that reports lit only later keeps the scene's level). An explicit bri
 step or hand (during or after the wish) supersedes it. A level a lamp reports from outside is a hand's unless an
 engine call to the lamp is on its way then; a send that only waits in its queue has sent nothing. On a lamp an
 uptime row watches, it counts as a hand's at that sensor's next reading that does not fall, or after 60 seconds
-without one: a board that reboots lit reports its boot level before its uptime falls, and keeps what it owes. No
-restore goes to the lamp meanwhile.
+without one: a board that reboots lit may report its boot level before its uptime falls, and keeps what it owes. No
+restore goes to the lamp meanwhile. Where the uptime falls first, the next unexpected level within 60 seconds is the
+boot level; and a level a lamp comes back from unavailable with is its own, not a hand's.
 
 The wishes are stored at every change. After a restart the same wishes win and no lamp gets a call; a wish whose
 time passed meanwhile, or whose condition no longer holds once Home Assistant has started, ends then. A reload of
@@ -293,9 +294,10 @@ The engine answers with the command's id, `{"result": "queued", "id": ...}`, and
 id: sent, dropped with the reason, or expired.
 
 A command is split by target and waits in the targets' queues, ahead of the wishes' sends there, and is checked when
-it leaves a queue. It expires when it has waited longer than its `limit` (10 seconds unless set). It is dropped when
+it leaves a queue. It expires when it has waited longer than its `limit` (30 seconds unless set). It is dropped when
 its address, look or step row is no longer in the tables, or, with `check: lit`, when no lamp of its address is lit
-then; `lit` is a step's default. A command is not stored: after a restart it is not sent.
+then; `lit` is a step's default. A command waits for each older command that names one of its lamps, on whichever
+targets. A command is not stored: after a restart it is not sent.
 
 A command acts only on the lamps of its address where no wish of a slot above its source's highest slot wins; it is
 dropped when that leaves none, and a recall of a look that goes out whole is dropped when a higher slot holds part
@@ -329,16 +331,18 @@ a time, so that a target that does not answer costs no other target its call. A 
 wait on its target, so that a press is not kept behind a run of sends to many lamps.
 
 - Values go out lamp by lamp, each lamp in its target's queue. A scene, a preset or a look of action calls goes out
-  whole, in the queue of its scene's or select's target, or of its lamps' targets together: such a send waits until
-  each of those targets is free, so that no send to one of them overtakes it.
+  whole, in the queue of its scene's or select's target, or of its lamps' targets together: such a send starts
+  once all of those targets are free, and holds none of them up while it waits.
 - A Hue scene that its look marks `dynamic` (`true` or `false`) is recalled with Hue's action `hue.activate_scene` and
   that `dynamic` boolean, and without a speed; any other scene (or a non-Hue scene) with `scene.turn_on`. A preset is
   selected by its option.
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
   more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
-  counts as shown only when its send was answered as sent; otherwise it gets the look at the engine's next
-  decision, or after a first refusal by itself 5 seconds later. Repeated refusals on a target back off from 5 up to
-  60 seconds. The engine keeps each target's last send, its time and its answer. A look's action calls stop at the
+  counts as shown only when its send was answered as sent, or its look may not go again and its last call got no answer. Otherwise
+  no look counts as shown on it, and it gets the look at the engine's next decision, or by itself 5 seconds later.
+  Repeated refusals back off, and after five retries (about 80 seconds) the look is not tried again until a lamp of its
+  target or its scene or select comes back or changes, another look went out to its lamps, or the tables are reloaded.
+  A lamp of it that is changed from outside or by a command ends the retries at once: the change stays. The engine keeps each target's last send, its time and its answer. A look's action calls stop at the
   first that is refused, and a template in their data that cannot be worked out at the send refuses it; a command's
   calls are each made, so that a lamp that refuses keeps no other from it.
 - A scene or a select that Home Assistant no longer has, a preset's option the select no longer offers, or an action
@@ -429,7 +433,9 @@ data:
   may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
   reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
   on it at the reserve wins again. Where that wish's look goes out whole to other lamps, the picture follows it; a
-  picture the lamp refuses gives way to that look. `restore: false` declines the pictures.
+  picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a refused
+  picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are stored
+  until then. `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.
 - No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
   for each wish which lamps wait for the stream and why.

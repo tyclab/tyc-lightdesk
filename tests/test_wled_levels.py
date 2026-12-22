@@ -746,15 +746,13 @@ class RebootAndHandTests(WLEDLevelCase):
         await self.release(await self.override())
         self.assertEqual(self.desk.levels[BOARD].level, 50)
 
-        turn = self.desk.turns.setdefault(self.target(BOARD), asyncio.Lock())
-        await turn.acquire()
-        await self.call("wish", slot="rule", look="atelier_tide", address="board", source="dusk_rule")
-        await asyncio.sleep(0.05)
-        self.assertTrue(any(lamp == BOARD for _, lamp in self.desk.queued))
-        self.device.state.brightness = 128
-        self.sync_ha_state(BOARD)
-        await asyncio.sleep(0.05)
-        turn.release()
+        async with self.desk._turn(self.target(BOARD)):
+            await self.call("wish", slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+            await asyncio.sleep(0.05)
+            self.assertTrue(any(lamp == BOARD for _, lamp in self.desk.queued))
+            self.device.state.brightness = 128
+            self.sync_ha_state(BOARD)
+            await asyncio.sleep(0.05)
         await self.settle()
 
         self.assertEqual(self.wled_client.take(), [])

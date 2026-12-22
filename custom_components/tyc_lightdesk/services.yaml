@@ -101,7 +101,7 @@ command:
     limit:
       name: Time limit
       description: Seconds the command may wait in the queue; later it is dropped.
-      default: 10
+      default: 30
       selector:
         number:
           min: 0
