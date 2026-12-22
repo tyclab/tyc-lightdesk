@@ -21,7 +21,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .engine import ACTIONS, BACKGROUND, LOGGER, STANDING, Lightdesk, Refused
+from .engine import ACTIONS, BACKGROUND, COMMAND_LIMIT, LOGGER, STANDING, Lightdesk, Refused
 from .tables import TablesError
 
 DOMAIN = "tyc_lightdesk"
@@ -46,7 +46,7 @@ COMMAND_SCHEMA = vol.Schema(
         vol.Required("address"): cv.string,
         vol.Required("source"): cv.string,
         vol.Optional("check"): vol.In(["lit", "none"]),
-        vol.Optional("limit", default=10): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
+        vol.Optional("limit", default=COMMAND_LIMIT): vol.All(vol.Coerce(float), vol.Range(min=0, max=3600)),
         vol.Optional("step"): cv.string,
         vol.Optional("direction"): vol.In(["up", "down"]),
         vol.Optional("amount"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
