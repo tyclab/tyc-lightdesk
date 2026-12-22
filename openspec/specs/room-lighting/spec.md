@@ -1021,9 +1021,9 @@ Met by: whoever writes a home's tables; a person at home.
 ### Requirement: An off of a look's script is the engine's own
 
 A `light.turn_off` that a script sends which a look called SHALL start no `hand_off` hold, at once or later, whatever
-context the lamps report with, where it names the lamps, a group or a bridge's room that holds them, their device or
-their area. It need not be known where it says `entity_id: all` or names a label or a floor, nor where the script
-toggles or sets a brightness of 0. A person's own call of the same script SHALL count as a person's.
+context the lamps report with, where it names the lamps, their group, their device or their area. It need not be known
+where it names `entity_id: all`, a label or a floor, nor where the script toggles or sets a brightness of 0. A person's
+own call of the same script SHALL count as a person's.
 
 Met by: whoever writes a home's tables; a person at home.
 
