@@ -9,7 +9,7 @@ the atelier's board (on a board of its own). Its row lets a look that goes out w
 from __future__ import annotations
 
 from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import Context
+from homeassistant.core import Context, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.tyc_lightdesk import DATA
@@ -528,7 +528,10 @@ class OnceTests(StreamCase):
         (self.config_dir / "lightdesk" / "more.yaml").write_text(
             "looks:\n  library_once:\n    lamps: library\n    again: false\n    actions:\n"
             "      - action: hue.activate_scene\n        target: {entity_id: scene.library_dusk}\n"
-            "        data: {dynamic: false}\n",
+            "        data: {dynamic: false}\n"
+            "  library_low_once:\n    lamps: library\n    again: false\n    actions:\n"
+            "      - action: light.turn_on\n"
+            f"        target: {{entity_id: [{', '.join(LIBRARY)}]}}\n        data: {{brightness: 40}}\n",
             encoding="utf-8",
         )
         await super().boot()
@@ -647,14 +650,25 @@ class OnceTests(StreamCase):
             await self.settle()
         self.assertEqual(self.calls.take(), [self.ONCE])
 
+    def level(self, lamp: str = SHELF) -> int:
+        return self.hass.states.get(lamp).attributes["brightness"]
+
+    async def low_once(self) -> None:
+        """A look that may not go again and sets a level of its own."""
+        await self.wish(slot="rule", look="library_low_once", address="library", source="dusk_rule")
+
+    async def raised(self) -> str:
+        """A hand sets the library to 255 and keeps the level."""
+        hand = await self.wish(slot="hand", look="alarm_red", address="library", source="wall_dimmer", keep_level=True)
+        self.assertEqual(self.level(), 255)
+        return hand
+
     async def kept(self) -> str:
-        """A hand sets the library, lit at 90, to 255 and keeps the level."""
+        """As `raised`, over a library lit at 90."""
         for lamp in LIBRARY:
             self.hass.states.async_set(lamp, "on", {"brightness": 90})
         await self.settle()
-        hand = await self.wish(slot="hand", look="alarm_red", address="library", source="wall_dimmer", keep_level=True)
-        self.assertEqual(self.hass.states.get(SHELF).attributes["brightness"], 255)
-        return hand
+        return await self.raised()
 
     async def test_a_kept_level_that_a_stream_holds_back(self) -> None:
         """The look goes out beside the stream, and not again at its end: the shelf gets its own level all the same."""
@@ -665,7 +679,7 @@ class OnceTests(StreamCase):
         self.calls.take()
         await self.once()
         self.assertEqual(self.calls.take()[0], self.ONCE)
-        self.assertEqual(self.hass.states.get(SHELF).attributes["brightness"], 255)
+        self.assertEqual(self.level(), 255)
         await self.answer(armed=False)
         self.assertEqual(self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [SHELF]})])
         self.assertEqual(self.desk.levels, {})
@@ -680,6 +694,38 @@ class OnceTests(StreamCase):
         self.assertEqual(
             self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [lamp]}) for lamp in LIBRARY]
         )
+
+    async def test_a_kept_level_over_a_look_with_a_level_of_its_own(self) -> None:
+        """The hand kept the look's level: each lamp gets it back, although the look does not go again."""
+        await self.low_once()
+        hand = await self.raised()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(), [("light", "turn_on", {"brightness": 40, "entity_id": [lamp]}) for lamp in LIBRARY]
+        )
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_look_with_a_level_of_its_own_after_a_kept_level(self) -> None:
+        """It goes out beside the stream that holds the shelf back: its level is the newer one, for the shelf too, also
+        where the shelf reports nothing while it streams."""
+        hand = await self.kept()
+        await self.stream()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(list(self.desk.levels), LIBRARY)
+
+        async def turn_on(call: ServiceCall) -> None:
+            self.calls.made.append((call.domain, call.service, dict(call.data)))
+
+        self.hass.services.async_register("light", "turn_on", turn_on)
+        self.calls.take()
+        await self.low_once()
+        self.assertEqual(self.calls.take(), [("light", "turn_on", {"entity_id": LIBRARY, "brightness": 40})])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.desk.levels, {})
 
     async def test_a_change_from_outside_before_its_retry(self) -> None:
         """The scene is refused beside the stream and a person sets the ceiling: the stream's end does not send the

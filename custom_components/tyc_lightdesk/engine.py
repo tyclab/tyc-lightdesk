@@ -726,14 +726,16 @@ class Lightdesk:
             self._decide()
             self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
-    def _count_sent(self, wish: Wish, lamps: tuple[str, ...], shadow: bool = False) -> None:
+    def _count_sent(self, wish: Wish, lamps: tuple[str, ...], shadow: bool = False) -> tuple[str, ...]:
         """A look that goes out whole went out once for all its lamps: also for those Home Assistant could not reach and
-        those a stream it passed beside holds. In `shadow` it was recorded for the lamps there only."""
+        those a stream it passed beside holds. In `shadow` it was recorded for the lamps there only. Answers the lamps
+        it counts for."""
         if self.tables.looks[wish.look].kind != "values":
             lamps = lamps_of(self.tables, wish)
             if shadow:
                 lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
         wish.sent_to.update(lamps)
+        return lamps
 
     @callback
     def _clear_failures_beneath(self, holder: str, lamps: tuple[str, ...]) -> None:
@@ -1526,8 +1528,9 @@ class Lightdesk:
         if answer.answer == SHADOW:
             # Held back by a room in shadow: shown there only, and it goes to its other lamps once none is in shadow.
             lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
+        counted = self._count_sent(wish, lamps, shadow=answer.answer == SHADOW)
         if sets_level and not wish.keep_level:
-            for lamp in lamps:
+            for lamp in lamps if look.again else counted:  # it is newer than what a lamp was owed
                 self._consume_level(lamp, shadow=(answer.answer == SHADOW))
         for lamp in lamps:
             current_winner = self.decision.winners.get(lamp)
@@ -1550,7 +1553,6 @@ class Lightdesk:
                     self._consume_level(lamp, shadow=(answer.answer == SHADOW))
                 else:
                     self._schedule_level(lamp)
-        self._count_sent(wish, lamps, shadow=answer.answer == SHADOW)
         return wish
 
     async def _keep_levels(self, wish: Wish, lamps: tuple[str, ...]) -> None:
@@ -1601,7 +1603,8 @@ class Lightdesk:
             look_calls = calls_for(self.hass, look, (lamp,))
         except HomeAssistantError:
             return
-        if _calls_set_level(look, look_calls):
+        # Where a look went out once and is not sent again, the lamp does not show it: what is owed is its level.
+        if _calls_set_level(look, look_calls) and self.shown.get(lamp) == winner.id:
             if self._consume_level(lamp, shadow=in_shadow):
                 await self._save()
             return

@@ -133,6 +133,18 @@ Met by: a home's rules; a person at home.
 - **THEN** the shelf gets its own level back, and the scene does not go out again
 - Proof: `tests/test_streams.py`.
 
+#### Scenario: A level raised over such a look
+
+- **WHEN** such a look sets the library to a level of its own, and a hand that keeps the levels raises it and lets go
+- **THEN** each lamp gets the look's level back, and the look does not go out again
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: Such a look sets a newer level
+
+- **WHEN** such a look with a level of its own goes out beside a stream on the shelf, which is owed an older level
+- **THEN** the shelf gets no level at the stream's end
+- Proof: `tests/test_streams.py`.
+
 #### Scenario: A scene a hand kept waiting
 
 - **WHEN** a hand holds the reading lamp while a rule wishes such a scene, and lets go
