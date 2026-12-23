@@ -11,6 +11,6 @@
 
 ## 2. Release
 
-- [ ] 2.1 Run `ruff check .`, `ruff format --check .`, `openspec validate --all --strict` and the full offline suite on
+- [x] 2.1 Run `ruff check .`, `ruff format --check .`, `openspec validate --all --strict` and the full offline suite on
       Home Assistant 2026.12.2 and 2026.12.3.
-- [ ] 2.2 Version `0.3.1` in `manifest.json` and `README.md`.
+- [x] 2.2 Version `0.3.1` in `manifest.json` and `README.md`.
