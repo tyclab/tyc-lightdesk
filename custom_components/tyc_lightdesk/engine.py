@@ -120,7 +120,7 @@ CONFIRM = 5.0
 RECENT = CONFIRM
 """Seconds in which a lamp's report that matches an engine send or shadow would-send starts no outside hold."""
 HAND_OFF_GRACE = 10.0
-"""Seconds after an engine, shadow or rule off within which an off report starts no hand_off hold."""
+"""Seconds after an engine, shadow or rule off of a lamp within which that lamp's off report starts no hand_off hold."""
 UPTIME_WAIT = 60.0
 """Seconds an outside level on a lamp an uptime sensor watches waits at most for that sensor's next reading."""
 RECORD = 2000
@@ -2471,25 +2471,21 @@ class Lightdesk:
             return
         seen = tuple(state.entity_id for state in states)
         if new.context.user_id is None:
-            now = self.hass.loop.time()
+            # An off of the engine or of a rule counts for its own lamp: the one whose report left the lamps dark.
+            now, lamp = self.hass.loop.time(), new.entity_id
             if any(
                 now - stamps.get(lamp, -math.inf) <= HAND_OFF_GRACE
                 for stamps in (self.sent_off, self.rule_off, self.fades)
-                for lamp in seen
             ):
                 return
-            if any(
+            if (
                 (win_id := self.decision.winners.get(lamp)) in self.wishes
                 and (win_id, lamp) in self.queued
                 and self.tables.looks[self.wishes[win_id].look].kind == "values"
                 and not self.tables.looks[self.wishes[win_id].look].body["state"]
-                for lamp in seen
             ):
                 return
-            if any(
-                (would := self.would.get(lamp)) and now - would[0] <= HAND_OFF_GRACE and would[1] == STATE_OFF
-                for lamp in seen
-            ):
+            if (would := self.would.get(lamp)) and now - would[0] <= HAND_OFF_GRACE and would[1] == STATE_OFF:
                 LOGGER.info(
                     "Room %s reports off matching what the engine would have sent in shadow; no hand_off hold",
                     hand_off.room,

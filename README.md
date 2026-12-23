@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.3.0`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+Release `0.3.1`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
 the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
 queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
@@ -437,11 +437,13 @@ rooms:
 ```
 
 No hand's off is one that an automation's context names, unless a person called it, nor one that comes within 10 seconds
-of an off call by the engine, by a rule or, in shadow, one the engine would have made. A `light.turn_off` that a look's
-script sends is the engine's own too, at once or minutes later, however the look starts the script; a person's own call
-of the same script stays a person's. The engine knows such an off where it names the lamps, a group or a bridge's room
-that holds them, their device or their area. It does not know `entity_id: all`, `label_id` or `floor_id`, nor a script
-that calls `light.toggle` or sets a brightness of 0: there the lamps' report may start a hold.
+of an off call to the same lamp by the engine, by a rule or, in shadow, one the engine would have made. The lamp that
+reports off last decides: after a rule's off of one lamp, an app's off of the others starts the hold; after an app's off
+of some lamps, a rule's off of the last lit one starts none. A `light.turn_off` that a look's script sends is the
+engine's own too, at once or minutes later, however the look starts the script; a person's own call of the same script
+stays a person's. The engine knows such an off where it names the lamps, a group or a bridge's room that holds them,
+their device or their area. It does not know `entity_id: all`, `label_id` or `floor_id`, nor a script that calls
+`light.toggle` or sets a brightness of 0: there the lamps' report may start a hold.
 
 For an off of the engine or of a look's script with a `transition`, the 10 seconds count from the end of the
 transition, or from the engine's next call that lights the lamp. Once one of the lamps whose off starts the hold comes
