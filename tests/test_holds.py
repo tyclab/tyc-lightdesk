@@ -820,6 +820,68 @@ class HandOffLampTests(HandOffCase):
         self.assertIsNone(self.hold())
 
 
+class HandOffStreamTests(HoldCase):
+    """A bridge ends a stream by switching its lamps off itself, with no sender. That off is the stream's end and no
+    hand's: for the stream's lamps, and for 10 seconds. Here the atelier carries the `hand_off` row and the show
+    player drives its board."""
+
+    BOARD, BENCH = "light.atelier_board", "light.atelier_bench"
+
+    async def a_show_ends(self, *, lit: list[str]) -> None:
+        """The atelier's `lit` lamps are on, a show ran over the board and has just stopped."""
+        rooms = self.config_dir / "lightdesk" / "rooms.yaml"
+        atelier = "  atelier:\n    lamps: [light.atelier_board, light.atelier_bench]\n"
+        text = rooms.read_text(encoding="utf-8")
+        self.assertIn(atelier, text)
+        row = (
+            "    hand_off:\n"
+            "      slot: hand\n"
+            "      source: wall_dimmer\n"
+            '      look: "off"\n'
+            f"      presence: {PRESENCE}\n"
+            "      clear: 0.4\n"
+        )
+        rooms.write_text(text.replace(atelier, atelier + row), encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        await self.settle()
+        self.bridge_sets(lit, "on", brightness=60)
+        await self.settle()
+        show = {"source": "show_player", "session": "s1", "arm": "a1"}
+        await self.call("reserve", address="show_area", **show)
+        await self.call("released", armed=True, **show)
+        self.assertEqual(await self.call("released", armed=False, **show), {"result": "released"})
+        await self.settle()
+        self.assertIsNone(self.held())
+
+    def held(self):
+        wish = self.desk.winner(self.BOARD)
+        return wish if wish is not None and wish.source == "wall_dimmer" else None
+
+    async def reports_off(self, lamp: str) -> None:
+        self.bridge_sets([lamp], "off")
+        await self.settle()
+
+    async def test_the_bridges_own_off_of_the_board_after_its_show(self) -> None:
+        await self.a_show_ends(lit=[self.BOARD])
+        await self.reports_off(self.BOARD)
+        self.assertIsNone(self.held())
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_an_apps_off_of_the_bench_after_the_show(self) -> None:
+        """The bench was no lamp of the show: its off right after the show's end is a hand's."""
+        await self.a_show_ends(lit=[self.BOARD, self.BENCH])
+        await self.reports_off(self.BOARD)
+        self.assertIsNone(self.held())
+        await self.reports_off(self.BENCH)
+        self.assertIsNotNone(self.held())
+
+    async def test_an_off_of_the_board_long_after_its_show(self) -> None:
+        await self.a_show_ends(lit=[self.BOARD])
+        self.desk.let_go[self.BOARD] = self.hass.loop.time() - 11.0
+        await self.reports_off(self.BOARD)
+        self.assertIsNotNone(self.held())
+
+
 class PartCase(HoldCase):
     """The library, whose corner (the reading lamp and the shelf) a person switches off while its ceiling stays lit."""
 

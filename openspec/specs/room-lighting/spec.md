@@ -703,6 +703,14 @@ Met by: a person at home; whoever writes a home's tables.
   or in shadow after the engine would have sent it
 - Proof: `tests/test_holds.py`.
 
+#### Scenario: A bridge switches a stream's lamps off after the stream
+
+- **WHEN** the atelier carries a `hand_off` row, a show over its board stops, and the board's bridge switches the board
+  off right after it, with no sender
+- **THEN** no hold starts; an app's off of the bench, which the show did not drive, starts one, and so does an off of
+  the board later than 10 seconds after the show's end
+- Proof: `tests/test_holds.py`.
+
 ### Requirement: Looks are sent as the tables write them
 
 A scene SHALL be recalled as its look says: a Hue scene whose look sets `dynamic` true or false SHALL be recalled
