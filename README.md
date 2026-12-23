@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.3.2`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+Release `0.3.3`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
 the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
 queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
@@ -388,18 +388,25 @@ time zone is read in Home Assistant's.
 A sensor is never a hand, and neither is a lamp that an app or a slider changes.
 
 At a press the engine sends the row's look as a recall where the row says `by: engine`; where the control's bridge
-carries the press out itself, the engine sends nothing. When the row takes a hold, the engine waits up to 5 seconds
-for the lamps' report: when every lamp it can reach reports off for a look of values that switch off, or on for any
-other look, the hold starts. Where the bridge carries the press out, only a report after the press counts, also one
-of what a lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits
-until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
-lamp that stays silent then, such as one that follows another box's stream, does not undo the press: after the 5
-seconds the hold starts if at least one lamp shows what the row causes and nobody turned a lamp to something else
-since. In a room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait does not know a look's
-`transition`: keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's source in the row's
-slot, for the row's look on the row's lamps; the lamps that reported it count as showing it where the hold wins on
-them, so nothing is sent to them. A press that the lamps do not confirm in time, such as a short press with which the
-bridge steps to its next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no hold.
+carries the press out itself, the engine sends nothing. When the row takes a hold, the engine waits up to 5 seconds for
+the lamps' report: when every lamp it can reach reports off for a look of values that switch off, or on for any other
+look, the hold starts. Where the bridge carries the press out, only a report after the press counts, also one of what a
+lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits until its
+recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A target none
+of whose lamps Home Assistant can reach is left out, as its lamps are left out of the report: the hold starts once the
+other lamps confirm the press, and covers the lamps that are away too, which get its look when they come back. A recall
+of which no part went out takes no hold. A lamp that stays silent after the engine's recall, such as one that follows
+another box's stream, does not undo the press: after the 5 seconds the hold starts if at least one lamp shows what the
+row causes and nobody turned a lamp to something else since. Where the bridge carries the press out, a silent lamp costs
+the hold, unless a running stream drives it: a lamp of a reservation's own address, not one the reservation only
+darkens, once its player answered that the stream runs. Such a lamp only delays the hold to the end of the 5 seconds,
+and a lamp that shows what the row causes must have reported after the press. What a running stream does to a lamp it
+drives meanwhile is nobody's turn, also where the lamp reported what the row causes and its stream lights it again. In a
+room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait does not know a look's `transition`:
+keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's source in the row's slot, for the
+row's look on the row's lamps; the lamps that reported it count as showing it where the hold wins on them, so nothing is
+sent to them. A press that the lamps do not confirm in time, such as a short press with which the bridge steps to its
+next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no hold.
 
 A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
 that lights its lamps.
@@ -420,7 +427,9 @@ light the others again.
 A room's `hand_off` starts a hold where no control was pressed: an app or a voice assistant switched the lamps off. It
 starts when a lamp of its `lamps` (the room unless set) reports off and every one of them that Home Assistant can reach
 is off then, whatever the room's other lamps show. A hold of the row that stands on its lamps goes on, and none starts
-while a press that names one of its `lamps` waits for its report.
+while a press that names one of its `lamps` waits for its report. Nor does one start while a stream's reservation holds
+one of its `lamps` dark: that lamp is dark for the stream, so no hand switched the room off, whoever switched the last
+lit lamp off, a person in Home Assistant too. An off at a control still takes its row's hold.
 
 ```yaml
 rooms:
@@ -477,10 +486,12 @@ response_variable: reserved # result: reserved, id, and waits: the lamps a highe
 
 The reservation holds its lamps in its source's highest slot, as a wish does, and the engine sends them nothing: no
 automatic send and no command, unless the source's row names the command under `regardless`. The lamps it darkens get an
-off and stay reserved. A wish of a look that the source's row names under `over_stream` wins on them all the same, and a
-recall of such a look, a press's included, reaches them too. A new arm of the same source replaces the reservation of
-the arm before; the lamps of that arm stay reserved until an answer for the new arm settles it. The reservation is
-stored and kept over a restart, and over a reload whose tables still take its source and its addresses.
+off and stay reserved; an off that is refused or gets no answer is tried again by itself, as often and as late as a look
+is (see [Sending](#sending)), also where the lamp is changed from outside meanwhile, and a darkened lamp Home Assistant
+cannot reach gets it when it comes back. A wish of a look that the source's row names under `over_stream` wins on them
+all the same, and a recall of such a look, a press's included, reaches them too. A new arm of the same source replaces
+the reservation of the arm before; the lamps of that arm stay reserved until an answer for the new arm settles it. The
+reservation is stored and kept over a restart, and over a reload whose tables still take its source and its addresses.
 
 The player's answers for that session and arm come with `tyc_lightdesk.released`:
 
@@ -493,14 +504,19 @@ data:
   armed: false # the stream stopped
 ```
 
-- `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
-  may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
-  reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
-  on it at the reserve wins again. It gets the picture back too where no wish won at the reserve, or that wish ended
-  meanwhile and its look may not go again, as long as nothing came for the lamp since: no wish, no command, no off at
-  a control, and it is still dark. Where that wish's look goes out whole to other lamps, the picture follows it; a picture the lamp refuses gives way to that
-  look. Where that look may not go again, or nothing wins, a refused picture is tried again as a look is, and an
-  unavailable lamp gets it when it comes back; the pictures are stored until then. `restore: false` declines them.
+- `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look may
+  not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the reservation kept
+  gets that picture back instead, while the reservation's off went out to it and the wish that won on it at the reserve
+  wins again. It gets the picture back too where no wish won at the reserve, or that wish ended meanwhile and its look
+  may not go again, as long as nothing came for the lamp since: no wish, no command, no off at a control, and it is
+  still dark. A change of the lamp from an app is none of these: a darkened lamp that someone lit and switched off
+  again meanwhile gets its picture back. Another stream's reservation that held the lamp at the reserve is no wish: the
+  picture comes back where that stream has let go by then. Where it still holds the lamp then, the picture is dropped,
+  and does not come back when it lets go later. Where that wish's look goes out whole to other lamps, the picture
+  follows it; a picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a
+  refused picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are
+  stored until then. A stored picture that lost its state is dropped at a start, with a line in the log.
+  `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.
 - No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
   for each wish which lamps wait for the stream and why.

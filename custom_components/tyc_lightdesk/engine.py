@@ -23,7 +23,8 @@ A hand is a row of the control table, or a room's `hand_off` fallback for lit la
 is a new event of the row's control and kind; when the row's lamps report what the row causes, the press takes a hold:
 a wish of the row's source with an end that is stored, none while the row's room reads someone and the row's time
 after it read nobody. Where the control's bridge carries the press out, only a report after the press counts; where
-the engine does, its recall must have been sent to every target. A hold may cover a part of the lamps that confirm it.
+the engine does, its recall must have been sent to every target on which Home Assistant can reach a lamp of it. A
+hold may cover a part of the lamps that confirm it.
 An off the engine sent is no hand's, nor is one that a script it called sends later: such a call has no user.
 
 A room in shadow is decided as usual, and nothing is sent to its lamps: each call that would go to them is recorded
@@ -240,6 +241,9 @@ class Press:
     row: Control
     left: int
     sent: bool = True
+    """Whether no part of its recall failed so far."""
+    reached: bool = False
+    """Whether a part of its recall went out at all."""
 
 
 Item = LookSend | LevelSend | DarkSend | PictureSend | Part
@@ -255,7 +259,8 @@ class Queue:
 
 @dataclass(frozen=True)
 class Failure:
-    """A look, a kept level or a kept picture that did not go out, and when it may be tried again."""
+    """A look, a kept level, a kept picture or a reservation's off that did not go out, and when it may be tried
+    again."""
 
     count: int
     until: float
@@ -533,8 +538,14 @@ class Lightdesk:
                     self.levels[lamp] = pending
         raw_pictures = data.get("pictures")
         for lamp, raw in raw_pictures.items() if isinstance(raw_pictures, dict) else ():
-            if self.tables.room_of(lamp) is not None and isinstance(raw, dict) and isinstance(raw.get("picture"), dict):
-                self.pictures[lamp] = PictureSend(lamp, raw["picture"], raw.get("after"))
+            if self.tables.room_of(lamp) is None:
+                continue
+            picture = raw.get("picture") if isinstance(raw, dict) else None
+            # A picture without its state cannot be sent, and a send that fails is queued again at once.
+            if not isinstance(picture, dict) or picture.get("state") not in (STATE_ON, STATE_OFF):
+                LOGGER.error("Stored picture of %s in %s could not be read, skipping", lamp, STORE_KEY)
+                continue
+            self.pictures[lamp] = PictureSend(lamp, picture, raw.get("after"))
         raw_expected = data.get("expected_brightness")
         if isinstance(raw_expected, dict):
             for lamp, raw_vals in raw_expected.items():
@@ -1125,9 +1136,17 @@ class Lightdesk:
     def _reservation(self, holder: str) -> Reservation | None:
         return next((reservation for reservation in self.reservations.values() if reservation.id == holder), None)
 
+    def _streams(self, lamp: str) -> bool:
+        """Whether a stream that runs drives the lamp: its reservation wins on the lamp, its player answered that it
+        runs, and the lamp is the stream's own, not one the reservation only darkens."""
+        reservation = self._reservation(self.decision.winners.get(lamp, ""))
+        return reservation is not None and reservation.answer == ARMED and lamp in reservation.streamed(self.tables)
+
     @callback
     def _darken(self, reservation: Reservation, lamps: tuple[str, ...]) -> None:
-        """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off."""
+        """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off. As for a
+        look: a lamp Home Assistant cannot reach is not due and gets the off when it comes back, and an off that did
+        not go out waits for its retry."""
         streamed = set(reservation.streamed(self.tables))
         due: dict[str, list[str]] = {}
         for lamp in lamps:
@@ -1135,9 +1154,15 @@ class Lightdesk:
                 self.shown.pop(lamp, None)
                 self.send_gen += 1
                 self.shown_gen[lamp] = self.send_gen
-            elif self.shown.get(lamp) != reservation.id and (reservation.id, lamp) not in self.queued:
+            elif (
+                self.shown.get(lamp) != reservation.id
+                and (reservation.id, lamp) not in self.queued
+                and reachable(self.hass, lamp)
+            ):
                 due.setdefault(target_of(self.hass, lamp), []).append(lamp)
         for target, group in due.items():
+            if self._in_backoff((reservation.id, target)):
+                continue
             self.queued.update((reservation.id, lamp) for lamp in group)
             self._put(target, DarkSend(reservation.id, tuple(group)))
 
@@ -1645,7 +1670,7 @@ class Lightdesk:
 
     async def _send_dark(self, target: str, item: DarkSend) -> None:
         """As for a look, the engine decides again once the off went out: the reservation may have ended while it was
-        on the way."""
+        on the way. An off that was refused or got no answer is tried again as a look is."""
         answer = None
         gen = 0
         try:
@@ -1658,8 +1683,14 @@ class Lightdesk:
                 answer = await self._send(target, calls, lamps, f"reservation {item.reservation}")
         finally:
             self.queued -= {(item.reservation, lamp) for lamp in item.lamps}
-        if answer is None or answer.answer not in (SENT, SHADOW):
+        if answer is None:
             return
+        key = (item.reservation, target)
+        if answer.answer not in (SENT, SHADOW):
+            if self._reservation(item.reservation) is not None:
+                self._note_failure(key, lamps, late=answer.answer == NO_ANSWER)
+            return
+        self._clear_failure(key)
         for lamp in lamps:
             if gen >= self.shown_gen.get(lamp, 0):
                 self.shown_gen[lamp] = gen
@@ -1758,10 +1789,11 @@ class Lightdesk:
                 # Do not capture an earlier unkept arm's own darkness as the pre-stream picture.
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
+                # Another stream's reservation that held the lamp is no wish to come back to.
                 winner = before.winners.get(lamp)
-                once = winner is None or (
-                    winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
-                )
+                if winner not in self.wishes:
+                    winner = None
+                once = winner is None or not self.tables.looks[self.wishes[winner].look].again
                 if (owed := self.pictures.get(lamp)) is not None:
                     # Still dark by the stream before: what it showed before that one.
                     reservation.picture[lamp] = {"winner": winner, "once": once, "state": owed.picture}
@@ -1865,6 +1897,8 @@ class Lightdesk:
         wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
         to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
+        for key in [key for key in self.failures if key[0] == reservation.id]:
+            self._clear_failure(key)
         # A bridge ends its stream by switching the lamps off itself, with no sender: not those a new arm drives on.
         self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in kept)
         self.decision = self._decision()
@@ -2483,6 +2517,12 @@ class Lightdesk:
         if not states or any(state.state != STATE_OFF for state in states):
             return
         seen = tuple(state.entity_id for state in states)
+        # A lamp a stream's reservation darkened is dark for the stream and is owed its picture: no hand switched the
+        # row off while one of its lamps is dark that way.
+        for lamp in seen:
+            reservation = self._reservation(self.decision.winners.get(lamp, ""))
+            if reservation is not None and lamp in reservation.darkened(self.tables):
+                return
         if new.context.user_id is None:
             # An off of the engine or of a rule, and a stream's end, count for their own lamp: the one whose report left
             # the lamps dark.
@@ -2651,7 +2691,8 @@ class Lightdesk:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
         engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
         box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
-        only a report after the press does."""
+        only a report after the press does, of a lamp that shows what the row causes, and only a lamp that a running
+        stream drives may stay silent."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
@@ -2663,8 +2704,8 @@ class Lightdesk:
 
         @callback
         def moved(event: Event[EventStateChangedData]) -> None:
-            """A lamp that turns to something else than the row's is not silent: someone wants it so. What a stream does
-            to its own lamp is nobody's wish."""
+            """A lamp that turns to something else than the row's is not silent: someone wants it so. Not a lamp a
+            stream's reservation wins on: what turns such a lamp is nobody's wish."""
             old, new = event.data["old_state"], event.data["new_state"]
             if (
                 old is not None
@@ -2675,16 +2716,24 @@ class Lightdesk:
                 and not isinstance(self.winner(new.entity_id), Reservation)
             ):
                 changed.add(new.entity_id)
-            report()
+            report(event)
 
         @callback
-        def report(*_: Any) -> None:
+        def report(event: Event | None = None) -> None:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
             shown = {state.entity_id for state in states if state.state == wanted}
             changed.difference_update(shown - done)  # it only reported a level on its way
-            changed.update(state.entity_id for state in states if state.entity_id in done - shown)
-            done.update(shown)
-            if states and len(shown) == len(states):
+            changed.update(
+                state.entity_id
+                for state in states
+                if state.entity_id in done - shown and not self._streams(state.entity_id)
+            )
+            whole = bool(states) and len(shown) == len(states)
+            # Where the bridge carried the press out, a report counts where its lamp shows the row's state itself: a
+            # frame of a stream's lamp says nothing of lamps that showed that state before the press.
+            if sent or whole or (event is not None and event.data["entity_id"] in shown):
+                done.update(shown)
+            if whole:
                 confirmed()
 
         @callback
@@ -2705,7 +2754,13 @@ class Lightdesk:
         def expired(_now: datetime) -> None:
             # A lamp that did it and changed again got something newer than the press. In shadow nothing was sent.
             shaded = any(self.tables.room_of(lamp) in self.tables.shadow for lamp in lamps)
-            if sent and done and not changed and not shaded:
+            # A press its bridge carried out: only a lamp that a running stream drives may stay silent.
+            streams = all(
+                self._streams(lamp)
+                for lamp in lamps
+                if reachable(self.hass, lamp) and self.hass.states.get(lamp).state != wanted
+            )
+            if (sent or streams) and done and not changed and not shaded:
                 confirmed()
                 return
             self._stop_waiting(row.name)
@@ -2861,29 +2916,34 @@ class Lightdesk:
 
     async def _run(self, target: str, part: Part) -> None:
         """A command's part leaves its queue: sent once if the command still applies, otherwise dropped, or expired
-        past its limit. A press's recall that was sent in every part lets its hold wait for the lamps' report."""
-        sent = False
+        past its limit. A press's recall that was sent in every part lets its hold wait for the lamps' report; a part
+        none of whose lamps Home Assistant can reach is left out, as long as another part was sent."""
+        sent: bool | None = False
         try:
             sent = await self._run_part(target, part)
         finally:
             self._ran(part.command.id, sent)
 
     @callback
-    def _ran(self, command_id: str, sent: bool) -> None:
+    def _ran(self, command_id: str, sent: bool | None) -> None:
+        """`sent` None: Home Assistant can reach none of the part's lamps, which cannot confirm the press either."""
         if (press := self.presses.get(command_id)) is None:
             return
         press.left -= 1
-        press.sent = press.sent and sent
+        if sent is not None:
+            press.sent = press.sent and sent
+            press.reached = press.reached or sent
         if press.left:
             return
         del self.presses[command_id]
-        if press.sent:
+        if press.sent and press.reached:
             self._await_report(press.row, sent=True)
         else:
             LOGGER.info("Press of %s takes no hold: its recall was not sent", press.row.name)
 
-    async def _run_part(self, target: str, part: Part) -> bool:
-        """Answers whether the part was sent, or recorded where its lamps are in shadow."""
+    async def _run_part(self, target: str, part: Part) -> bool | None:
+        """Answers whether the part was sent, or recorded where its lamps are in shadow; None where it was dropped
+        only because Home Assistant can reach none of its lamps."""
         command = part.command
         what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
@@ -2918,18 +2978,20 @@ class Lightdesk:
         if not why and not lamps:
             why = "a higher slot holds its lamps"
         look = self.tables.looks.get(command.look) if command.action == "recall" else None
+        away = False
         if not why:
             # As for a wish: a look that is gone, or that Home Assistant cannot reach, is not sent.
             lamps = tuple(lamp for lamp in lamps if reachable(self.hass, lamp))
             if not lamps:
                 why = "Home Assistant cannot reach its lamps"
+                away = True
             elif look and (reason := gone(self.hass, look)):
                 why = f"look {look.name} is gone: {reason}"
             elif look and (unreachable := next((e for e in look_entities(look) if not reachable(self.hass, e)), None)):
                 why = f"Home Assistant cannot reach {unreachable}"
         if why:
             LOGGER.info("%s dropped: %s (part for %s)", what, why, target)
-            return False
+            return None if away else False
         if command.action == "signal":
             LOGGER.info("%s %s (part for %s)", what, await self._signal(target, command, lamps), target)
             return False

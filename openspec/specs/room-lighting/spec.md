@@ -401,6 +401,12 @@ Met by: a home's rules; a person at home.
   shelf comes back
 - Proof: `tests/test_sending.py`.
 
+#### Scenario: Darkened lamps that are away
+
+- **WHEN** a show darkens the stairs while Home Assistant cannot reach them, and other decisions follow
+- **THEN** no off waits in a queue for them, and they get the off when they come back
+- Proof: `tests/test_faults.py`.
+
 ### Requirement: The engine says what it decided, what waits and what it sent
 
 For each room the engine SHALL give three entities with stable unique ids: its light state, its holder (winner per
@@ -535,12 +541,21 @@ Met by: a person at home.
 - **THEN** the stairs get the rule's lit look and do not stay dark
 - Proof: `tests/test_streams.py`.
 
+#### Scenario: A lamp another stream held at the reserve
+
+- **WHEN** a second player streams to the lit stairs, a show darkens them with their picture kept, the second player
+  lets go and then the show ends
+- **THEN** the stairs show again what they showed before the show; where the show ends while the second player still
+  streams to them, they get nothing, also not when that player lets go later
+- Proof: `tests/test_streams.py`.
+
 ### Requirement: A hand is a row of the control table
 
 Each control SHALL have rows in the home's tables: the control and the kind of press, what it causes, on which
 lamps, whether it takes a hold and what ends the hold. A hold SHALL start when the lamps' report confirms the
-press; where the engine sent the row's look itself, a silent lamp SHALL only delay it. A replayed press and the row a
-start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a hand.
+press; a silent lamp SHALL only delay it where the engine sent the row's look itself or a running stream drives the
+lamp. A replayed press and the row a start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a
+hand.
 
 Met by: a person at home.
 
@@ -567,6 +582,30 @@ Met by: a person at home.
 - **WHEN** the remote switches the lit library off and the shelf goes on reporting on
 - **THEN** the hold starts when the wait for the report is over, and the shelf gets its off again; if someone lights the
   ceiling or turns the shelf up meanwhile, or no lamp reports off, no hold starts
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A stream lights its lamp again after an off the engine sent
+
+- **WHEN** a show streams to the shelf, the remote switches the library off, the shelf reports the off and its stream
+  lights it again, and the reading lamp stays silent
+- **THEN** the hold starts when the wait for the report is over
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A press at the wall beside a stream
+
+- **WHEN** a show streams to the shelf, a control whose bridge switches the library and the stairs off is pressed, and
+  the shelf goes on reporting on
+- **THEN** the hold starts when the wait for the report is over and leaves the shelf to its stream; no hold starts
+  where the ceiling, which is no stream's, stays lit too, where the lamp that stays lit is one the show only darkens,
+  where the show's player never answered that its stream runs, or where no lamp but the shelf reports after the press
+- Proof: `tests/test_holds.py`.
+
+#### Scenario: A target that is away when the engine carries a press out
+
+- **WHEN** a row switches the library and the stairs off, the engine carries its press out, and the stairs' network is
+  away as a whole
+- **THEN** the library goes off and the hold starts over both, and the stairs get its off when they come back lit; where
+  both targets are away, or the stairs are and the library's bridge refuses the off, no hold starts
 - Proof: `tests/test_holds.py`.
 
 #### Scenario: Home Assistant starts
@@ -712,6 +751,14 @@ Met by: a person at home; whoever writes a home's tables.
   under a new arm that drives the board on
 - Proof: `tests/test_holds.py`.
 
+#### Scenario: The last lit lamp goes off while a show darkens another
+
+- **WHEN** the library carries a `hand_off` row, a show over the shelf, which stays dark, darkens the reading lamp with
+  its picture kept, and an app or a person in Home Assistant switches the lit ceiling off
+- **THEN** no hold starts, and the show's end gives the reading lamp what it showed before; an app's off of the lit
+  lamps after the show starts the hold
+- Proof: `tests/test_holds.py`.
+
 ### Requirement: Looks are sent as the tables write them
 
 A scene SHALL be recalled as its look says: a Hue scene whose look sets `dynamic` true or false SHALL be recalled
@@ -774,8 +821,9 @@ Met by: whoever changes the engine; whoever writes a home's tables.
 ### Requirement: A refused look is tried again by itself
 
 A look that is refused or gets no answer SHALL be tried again at the next decision or, without one, after 5 seconds, and
-at most five times by itself. A look that may not go again SHALL count as sent when its last call gets no answer. A change
-from outside or a command to one of its lamps SHALL end its retries.
+at most five times by itself. A look that may not go again SHALL count as sent when its last call gets no answer. A
+change from outside or a command to one of its lamps SHALL end its retries. A reservation's off for the lamps it darkens
+SHALL be tried again as often and as late; no change from outside SHALL end that.
 
 Met by: whoever changes the engine; a person at home.
 
@@ -802,6 +850,15 @@ Met by: whoever changes the engine; a person at home.
 
 - **WHEN** a look for the stairs that may not go again is answered too late
 - **THEN** it is sent once, while a look whose first call of two got no answer goes out again
+- Proof: `tests/test_faults.py`.
+
+#### Scenario: A reservation's off that does not go out
+
+- **WHEN** a show darkens the lit stairs, their network refuses the off or does not answer it, and nothing else is
+  decided
+- **THEN** the off goes out again by itself after 5 seconds, also where someone changed a stairs lamp meanwhile; refused
+  each time, it is sent six times and no more until a stairs lamp comes back; a show that ended meanwhile sends none
+  and leaves nothing to try again
 - Proof: `tests/test_faults.py`.
 
 ### Requirement: A master restore lights no board
@@ -1003,6 +1060,7 @@ Met by: whoever changes the engine.
 
 The picture a released stream owes a darkened lamp SHALL be stored until it went out. Where it is refused or the lamp is
 unavailable, and no wish wins whose look may go again, it SHALL be tried again as a look is, and when the lamp comes back.
+A stored picture without its state SHALL be dropped at a start and named in the log.
 
 Met by: whoever changes the engine; a person at home.
 
@@ -1011,6 +1069,13 @@ Met by: whoever changes the engine; a person at home.
 - **WHEN** a stream that darkened the stairs ends and their pictures are refused, a stairs lamp is unavailable, or Home
   Assistant is killed first
 - **THEN** each stairs lamp gets its picture later, and not over what a hand set meanwhile
+- Proof: `tests/test_faults.py`.
+
+#### Scenario: A stored picture without its state
+
+- **WHEN** the store was damaged so that the picture a stairs lamp is owed has no state, and Home Assistant starts
+- **THEN** that picture is dropped with one line in the log and no send is tried for it, and the other stairs lamp gets
+  its picture
 - Proof: `tests/test_faults.py`.
 
 ### Requirement: A part of a room can start its hold

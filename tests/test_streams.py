@@ -380,6 +380,42 @@ class PictureTests(StreamCase):
         await self.reserve("a2", keep=True)
         self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
 
+    async def a_film_on_the_stairs(self) -> None:
+        """A second stream: a film box drives the lit stairs."""
+        more = self.config_dir / "lightdesk" / "more.yaml"
+        more.write_text("sources:\n  film_box: {slots: [stream]}\n", encoding="utf-8")
+        await self.reload()
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.call("reserve", source="film_box", session="f1", arm="a1", address="stairs")
+        await self.call("released", source="film_box", session="f1", arm="a1", armed=True)
+        await self.settle()
+
+    async def test_a_picture_of_a_lamp_another_stream_held(self) -> None:
+        """A show darkens the stairs while the film box streams to them: the box's reservation is no wish to come back
+        to. The box lets go, the show ends, and the stairs show what they showed before the show."""
+        await self.a_film_on_the_stairs()
+        await self.reserve(darken="stairs", keep=True)
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": STAIRS})])
+        await self.call("released", source="film_box", session="f1", arm="a1", armed=False)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
+
+    async def test_a_picture_while_the_other_stream_still_holds_the_lamp(self) -> None:
+        """The show ends while the film box still streams to the stairs: they are the box's, and get no picture, also
+        not when the box lets go later."""
+        await self.a_film_on_the_stairs()
+        await self.reserve(darken="stairs", keep=True)
+        self.calls.take()
+        await self.answer(armed=False)
+        self.assertEqual(self.holder(STAIRS[0]), "film_box")
+        self.assertEqual(self.calls.take(), [])
+        await self.call("released", source="film_box", session="f1", arm="a1", armed=False)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+
     async def test_the_streams_own_lamps_keep_no_picture(self) -> None:
         self.hass.states.async_set(SHELF, "on", self.LIT)
         await self.reserve(darken="library", keep=True)
