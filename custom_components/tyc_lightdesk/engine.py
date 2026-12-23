@@ -2483,6 +2483,12 @@ class Lightdesk:
         if not states or any(state.state != STATE_OFF for state in states):
             return
         seen = tuple(state.entity_id for state in states)
+        # A lamp a stream's reservation darkened is dark for the stream and is owed its picture: no hand switched the
+        # row off while one of its lamps is dark that way.
+        for lamp in seen:
+            reservation = self._reservation(self.decision.winners.get(lamp, ""))
+            if reservation is not None and lamp in reservation.darkened(self.tables):
+                return
         if new.context.user_id is None:
             # An off of the engine or of a rule, and a stream's end, count for their own lamp: the one whose report left
             # the lamps dark.

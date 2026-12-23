@@ -1088,6 +1088,50 @@ class HandOffPartTests(PartCase):
         self.assertEqual(self.calls.take(), [])
 
 
+class HandOffDarkenedTests(PartCase):
+    """A show while the library carries a `hand_off` row. The show player drives the shelf, which was dark before and
+    goes on reporting off, as a bridge's lamp under a stream does. Its reservation darkens the reading lamp and keeps
+    its picture. The ceiling stays lit."""
+
+    SHOW = {"source": "show_player", "session": "s1", "arm": "a1"}
+
+    async def a_show(self) -> None:
+        await self.tables(lamps="library")
+        await self.app([self.SHELF], "off")
+        await self.call("reserve", address="show_area", darken="reading_lamp", keep=True, **self.SHOW)
+        await self.call("released", armed=True, **self.SHOW)
+        await self.settle()
+        self.assertEqual(self.calls.take(), off([self.READING]))
+        self.assertEqual(self.holds(), [])
+
+    async def the_show_ends(self) -> None:
+        self.assertEqual(await self.call("released", armed=False, **self.SHOW), {"result": "released"})
+        await self.settle()
+
+    async def test_an_off_of_the_last_lit_lamp_during_the_show(self) -> None:
+        """The reading lamp is dark by the show and owed its picture: no hand switched the library off, whether an app
+        or a person in Home Assistant switched the ceiling off. The show's end gives the reading lamp back."""
+        for user in (None, "person_1"):
+            with self.subTest(user=user):
+                await self.a_show()
+                self.hass.states.async_set(self.CEILING, "off", {}, context=Context(user_id=user))
+                await self.settle()
+                self.assertEqual(self.holds(), [])
+                await self.the_show_ends()
+                self.assertEqual(self.holds(), [])
+                self.assertEqual(
+                    self.calls.take(), [("light", "turn_on", {"entity_id": [self.READING], "brightness": 180})]
+                )
+
+    async def test_the_same_off_after_the_show(self) -> None:
+        """Nothing is dark by a show any more: an app's off of the lit lamps, the ceiling last, is a hand's."""
+        await self.a_show()
+        await self.the_show_ends()
+        self.calls.take()
+        await self.app([self.READING, self.CEILING], "off")
+        self.assertEqual(self.holds(), [("wall_dimmer", "library")])
+
+
 class RowPartTests(PartCase):
     """A row that switches the library and holds its corner: a rule may light the ceiling again."""
 
