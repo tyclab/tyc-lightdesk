@@ -43,7 +43,7 @@ import json
 import logging
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -120,7 +120,8 @@ CONFIRM = 5.0
 RECENT = CONFIRM
 """Seconds in which a lamp's report that matches an engine send or shadow would-send starts no outside hold."""
 HAND_OFF_GRACE = 10.0
-"""Seconds after an engine, shadow or rule off of a lamp within which that lamp's off report starts no hand_off hold."""
+"""Seconds after an engine, shadow or rule off of a lamp, or after the end of a stream over it, within which that lamp's
+off report starts no hand_off hold."""
 UPTIME_WAIT = 60.0
 """Seconds an outside level on a lamp an uptime sensor watches waits at most for that sensor's next reading."""
 RECORD = 2000
@@ -428,6 +429,8 @@ class Lightdesk:
         self.rule_off: dict[str, float] = {}
         """Per lamp, the loop time at which a service call without a user turned it off, a rule's or one of a script
         the engine called."""
+        self.let_go: dict[str, float] = {}
+        """Per lamp, the loop time at which a stream over it ended: its bridge may switch it off itself right after."""
         self.fades: dict[str, float] = {}
         """Per lamp, the loop time at which the transition of the last off of the engine, or of a script it called,
         ends: its lamps may report off only then."""
@@ -1774,7 +1777,7 @@ class Lightdesk:
             f", darkening {darken}" if darken else "",
         )
         if old is not None:
-            self._let_go(old, restore=True)
+            self._let_go(old, restore=True, kept=self.tables.lamps(address) or ())
         else:
             self._decide()
         await self._save()
@@ -1821,6 +1824,8 @@ class Lightdesk:
             return {"result": UNKNOWN}
         if armed:
             reservation.answer = ARMED
+            driven = self.tables.lamps(reservation.address) or ()
+            self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in driven)
             reservation.previous = ()
             self._decide()
             await self._save()
@@ -1847,13 +1852,21 @@ class Lightdesk:
             self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
     @callback
-    def _let_go(self, reservation: Reservation, restore: bool) -> None:
+    def _stream_ended(self, lamps: Iterable[str]) -> None:
+        now = self.hass.loop.time()
+        for lamp in lamps:
+            self.let_go[lamp] = now
+
+    @callback
+    def _let_go(self, reservation: Reservation, restore: bool, kept: tuple[str, ...] = ()) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
         lamp is still dark by it and the wish that won on it at the reserve wins again. It gets it too where nothing
         wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
         to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
+        # A bridge ends its stream by switching the lamps off itself, with no sender: not those a new arm drives on.
+        self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in kept)
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
@@ -2471,11 +2484,12 @@ class Lightdesk:
             return
         seen = tuple(state.entity_id for state in states)
         if new.context.user_id is None:
-            # An off of the engine or of a rule counts for its own lamp: the one whose report left the lamps dark.
+            # An off of the engine or of a rule, and a stream's end, count for their own lamp: the one whose report left
+            # the lamps dark.
             now, lamp = self.hass.loop.time(), new.entity_id
             if any(
                 now - stamps.get(lamp, -math.inf) <= HAND_OFF_GRACE
-                for stamps in (self.sent_off, self.rule_off, self.fades)
+                for stamps in (self.sent_off, self.rule_off, self.fades, self.let_go)
             ):
                 return
             if (
