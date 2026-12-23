@@ -33,6 +33,8 @@ A home whose rules leave the end of a hand's hold to the engine needs five thing
   reported or someone turned one to something else. A press the control's bridge carries out still needs every lamp.
 - The end of a wish whose look may not go again leaves the picture a stream keeps of its lamps, unless a wish, a
   command or an off by hand came for them during the stream.
+- Where no wish had lit the lamps a stream darkens, they get their picture back at its end only if nothing came for them
+  since. Before, a room someone switched off during a show was lit again after it.
 - **Visible change:** where a wish kept a lamp's level over such a look that sets no level of its own, the lamp gets it
   back at once after the hand or the show, not with the next look.
 - Release `0.3.0`.

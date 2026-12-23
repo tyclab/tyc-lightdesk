@@ -1756,7 +1756,9 @@ class Lightdesk:
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
                 winner = before.winners.get(lamp)
-                once = winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
+                once = winner is None or (
+                    winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
+                )
                 if (owed := self.pictures.get(lamp)) is not None:
                     # Still dark by the stream before: what it showed before that one.
                     reservation.picture[lamp] = {"winner": winner, "once": once, "state": owed.picture}
@@ -1848,20 +1850,22 @@ class Lightdesk:
     def _let_go(self, reservation: Reservation, restore: bool) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
-        lamp is still dark by it and the wish that won on it at the reserve wins again, or that wish ended, its look was
-        not to be sent again and nothing came for the lamp since. Where that wish's look goes out whole to other lamps
-        of it, the picture follows that look."""
+        lamp is still dark by it and the wish that won on it at the reserve wins again. It gets it too where nothing
+        wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
+        to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
         for lamp, kept in reservation.picture.items() if restore else ():
             after = self.decision.winners.get(lamp)
-            lit = (state := self.hass.states.get(lamp)) is not None and state.state == STATE_ON
-            over = after is None and kept.get("once", False) and kept["winner"] not in self.wishes and not lit
-            if self.shown.get(lamp) != reservation.id or not (after == kept["winner"] or over):
-                continue
-            if after is not None and after not in self.wishes:
+            if after is not None:
+                back = after == kept["winner"] and after in self.wishes
+            else:
+                lit = (state := self.hass.states.get(lamp)) is not None and state.state == STATE_ON
+                once = kept.get("once", kept["winner"] is None)  # a store of v0.2 has no such key
+                back = once and kept["winner"] not in self.wishes and not lit
+            if self.shown.get(lamp) != reservation.id or not back:
                 continue
             self._clear_failure(("picture", lamp))
             self.pictures[lamp] = PictureSend(lamp, kept["state"], after)
@@ -2667,6 +2671,7 @@ class Lightdesk:
         def report(*_: Any) -> None:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
             shown = {state.entity_id for state in states if state.state == wanted}
+            changed.difference_update(shown - done)  # it only reported a level on its way
             changed.update(state.entity_id for state in states if state.entity_id in done - shown)
             done.update(shown)
             if states and len(shown) == len(states):
@@ -2983,6 +2988,7 @@ class Lightdesk:
                 sent_calls=sent_calls,
                 off=off,
             )
+            stepped = lamps
             if command.action == "step" and (answer.answer == SHADOW or sent_calls):
                 stepped = (
                     lamps
@@ -3003,7 +3009,7 @@ class Lightdesk:
                     await self._save()
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
             if answer.answer == SENT:
-                self._changed_outside(lamps)
+                self._changed_outside(stepped)
             return answer.answer in (SENT, SHADOW)
         return False
 

@@ -493,9 +493,9 @@ data:
 - `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
   may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
   reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
-  on it at the reserve wins again. It gets the picture back too where that wish ended meanwhile, its look may not go
-  again and nothing came for the lamp since: no wish, no command, no off at a control, and it is still dark. Where
-  that wish's look goes out whole to other lamps, the picture follows it; a picture the lamp refuses gives way to that
+  on it at the reserve wins again. It gets the picture back too where no wish won at the reserve, or that wish ended
+  meanwhile and its look may not go again, as long as nothing came for the lamp since: no wish, no command, no off at
+  a control, and it is still dark. Where that wish's look goes out whole to other lamps, the picture follows it; a picture the lamp refuses gives way to that
   look. Where that look may not go again, or nothing wins, a refused picture is tried again as a look is, and an
   unavailable lamp gets it when it comes back; the pictures are stored until then. `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.

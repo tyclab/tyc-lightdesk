@@ -499,7 +499,8 @@ Met by: a person at home.
 - **WHEN** a wish lit the library with a look that may not go again, a show over the shelf darkens the rest with its
   picture kept, the wish ends and then the show, also with a restart in between
 - **THEN** the darkened lamps show again what they showed; after the end of a wish whose look may go again they stay
-  dark, and so they do where a wish, a command or an off by hand came for them during the show
+  dark, and so they do where a wish, a command or an off by hand came for them during the show, also if no wish had lit
+  them
 - Proof: `tests/test_streams.py`.
 
 #### Scenario: A wish wins on a darkened lamp meanwhile

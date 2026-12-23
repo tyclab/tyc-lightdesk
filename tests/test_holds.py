@@ -259,6 +259,16 @@ class PressTests(HoldCase):
         await self.settle()
         self.assertEqual((self.sources(), self.calls.take()), (set(), []))
 
+    async def test_a_press_the_engine_carries_out_and_a_lamp_that_fades(self) -> None:
+        """The ceiling reports a level on its way to off: nobody turned it, and the hold starts without the shelf."""
+        await self.off_by_the_remote(silent=["light.library_ceiling", "light.library_shelf"])
+        self.bridge_sets(["light.library_ceiling"], "on", brightness=60)
+        await self.settle()
+        self.bridge_sets(["light.library_ceiling"], "off")
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.sources(), {"library_remote"})
+
     async def test_a_press_the_engine_carries_out_beside_a_stream_s_lamp(self) -> None:
         """What a stream does to the shelf is nobody's wish: the hold starts."""
         await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")

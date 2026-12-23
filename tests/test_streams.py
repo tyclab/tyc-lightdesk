@@ -8,6 +8,8 @@ the atelier's board (on a board of its own). Its row lets a look that goes out w
 
 from __future__ import annotations
 
+from itertools import product
+
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Context, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
@@ -624,29 +626,55 @@ class OnceTests(StreamCase):
             ),
             "the ceiling lit by a person": lit,
         }
-        for what, happens in newer.items():
-            for again in (False, True):
-                with self.subTest(what, restart=again):
-                    rule = await self.wish(slot="rule", look="library_once", address="library", source="dusk_rule")
-                    for lamp in LIBRARY:
-                        self.hass.states.async_set(lamp, "on", {"brightness": 100})
-                    await self.reserve(darken="library", keep=True)
-                    await self.answer(armed=True)
+        for (what, happens), ended, again in product(newer.items(), ("before", "during"), (False, True)):
+            with self.subTest(what, wish_ended=ended, restart=again):
+                rule = await self.wish(slot="rule", look="library_once", address="library", source="dusk_rule")
+                if ended == "before":
                     await self.call("release", id=rule)
-                    await self.settle()
-                    await happens()
-                    await self.settle()
-                    before = [self.hass.states.get(lamp) for lamp in LIBRARY[:2]]
-                    if again:
-                        await self.restart()
-                        for state in before:
-                            self.hass.states.async_set(state.entity_id, state.state, state.attributes)
-                    self.calls.take()
-                    await self.answer(armed=False)
-                    dark = LIBRARY[1:2] if happens is lit else []
-                    self.assertEqual(
-                        [call[2]["entity_id"] for call in self.calls.take()], [[lamp] for lamp in dark], before
-                    )
+                for lamp in LIBRARY:
+                    self.hass.states.async_set(lamp, "on", {"brightness": 100})
+                await self.reserve(darken="library", keep=True)
+                await self.answer(armed=True)
+                if ended == "during":
+                    await self.call("release", id=rule)
+                await self.settle()
+                await happens()
+                await self.settle()
+                before = [self.hass.states.get(lamp) for lamp in LIBRARY[:2]]
+                if again:
+                    await self.restart()
+                    for state in before:
+                        self.hass.states.async_set(state.entity_id, state.state, state.attributes)
+                self.calls.take()
+                await self.answer(armed=False)
+                dark = LIBRARY[1:2] if happens is lit else []
+                self.assertEqual(
+                    [call[2]["entity_id"] for call in self.calls.take()], [[lamp] for lamp in dark], before
+                )
+
+    async def test_a_step_down_during_a_stream_leaves_the_dark_lamps_their_pictures(self) -> None:
+        """It reaches the lit lamps alone: nothing came for those the stream darkened."""
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        text = slots.read_text()
+        self.assertIn("wall_dimmer: {slots: [hand]}", text)
+        slots.write_text(
+            text.replace("wall_dimmer: {slots: [hand]}", "wall_dimmer: {slots: [hand], regardless: [step]}")
+        )
+        await self.reload()
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", {"brightness": 100})
+        await self.reserve(darken="library", keep=True)
+        await self.answer(armed=True)
+        self.hass.states.async_set(LIBRARY[0], "on", {"brightness": 100})
+        await self.settle()
+        self.calls.take()
+        await self.call(
+            "command", action="step", step="quarter", direction="down", address="library", source="wall_dimmer"
+        )
+        await self.settle()
+        self.assertEqual([call[2]["entity_id"] for call in self.calls.take()], [[LIBRARY[0], LIBRARY[2]]])
+        await self.answer(armed=False)
+        self.assertEqual([call[2]["entity_id"] for call in self.calls.take()], [[LIBRARY[1]]])
 
     async def test_the_end_of_a_hold(self) -> None:
         await self.once()
