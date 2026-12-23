@@ -557,12 +557,14 @@ class WallBesideStreamTests(TwoTargetsCase):
 
     BY = "bridge"
     SOURCE = "wall_dimmer"
-    SHELF, CEILING = "light.library_shelf", "light.library_ceiling"
+    CEILING, READING, SHELF = LIBRARY
+    SHOW = {"source": "show_player", "session": "s1", "arm": "a1"}
 
-    async def asyncSetUp(self) -> None:
-        await super().asyncSetUp()
-        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
-        await self.call("released", source="show_player", session="s1", arm="a1", armed=True)
+    async def show(self, *, runs: bool = True, **more: str) -> None:
+        """The show player reserves the show area, and answers that its stream runs."""
+        await self.call("reserve", address="show_area", **more, **self.SHOW)
+        if runs:
+            await self.call("released", armed=True, **self.SHOW)
         await self.settle()
 
     async def wall(self, silent: list[str]) -> None:
@@ -577,6 +579,7 @@ class WallBesideStreamTests(TwoTargetsCase):
     async def test_the_streams_lamp_stays_lit(self) -> None:
         """What a stream does to its own lamp is nobody's wish: the shelf only delays the hold until the wait is over.
         The hold leaves the shelf to its stream."""
+        await self.show()
         await self.wall(silent=[self.SHELF])
         self.assertEqual(self.holds(), [("wall_dimmer", "both")])
         self.assertEqual(self.desk.winner(self.SHELF).source, "show_player")
@@ -585,14 +588,45 @@ class WallBesideStreamTests(TwoTargetsCase):
 
     async def test_a_lamp_that_is_no_streams_stays_lit(self) -> None:
         """The ceiling is no stream's: its silence costs the press its hold, beside a show too."""
+        await self.show()
         await self.wall(silent=[self.SHELF, self.CEILING])
         self.assertEqual((self.holds(), self.calls.take()), ([], []))
 
+    async def test_a_lamp_the_show_only_darkens_stays_lit(self) -> None:
+        """The show's off never reached the reading lamp. The show holds that lamp and does not drive it: it is no
+        stream's own, and its silence costs the press its hold."""
+        self.silent()
+        await self.show(darken="reading_lamp")
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": [self.READING]})])
+        self.assertEqual(self.desk.winner(self.READING).source, "show_player")
+        await self.wall(silent=[self.SHELF, self.READING])
+        self.assertEqual(self.holds(), [])
+
+    async def test_a_show_that_never_answered(self) -> None:
+        """Nobody said that the stream runs: the lit shelf is a lamp like any other."""
+        await self.show(runs=False)
+        await self.wall(silent=[self.SHELF])
+        self.assertEqual(self.holds(), [])
+
     async def test_no_lamp_reports_the_press(self) -> None:
         """Only the stream's lamp is lit, and nothing reports after the press: no report confirms it."""
+        await self.show()
         self.bridge_sets([lamp for lamp in self.BOTH if lamp != self.SHELF], "off")
         await self.settle()
         self.press(self.TAP, "short_release")
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.holds(), [])
+
+    async def test_only_the_streams_lamp_reports_after_the_press(self) -> None:
+        """The other lamps were dark before the press, and the shelf reports a frame of its stream after it: no lamp
+        reported what the row causes."""
+        await self.show()
+        self.bridge_sets([lamp for lamp in self.BOTH if lamp != self.SHELF], "off")
+        await self.settle()
+        self.press(self.TAP, "short_release")
+        self.bridge_sets([self.SHELF], "on", brightness=250)
+        await self.settle()
         await asyncio.sleep(0.4)
         await self.settle()
         self.assertEqual(self.holds(), [])

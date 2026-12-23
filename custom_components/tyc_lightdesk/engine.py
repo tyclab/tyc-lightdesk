@@ -1136,6 +1136,12 @@ class Lightdesk:
     def _reservation(self, holder: str) -> Reservation | None:
         return next((reservation for reservation in self.reservations.values() if reservation.id == holder), None)
 
+    def _streams(self, lamp: str) -> bool:
+        """Whether a stream that runs drives the lamp: its reservation wins on the lamp, its player answered that it
+        runs, and the lamp is the stream's own, not one the reservation only darkens."""
+        reservation = self._reservation(self.decision.winners.get(lamp, ""))
+        return reservation is not None and reservation.answer == ARMED and lamp in reservation.streamed(self.tables)
+
     @callback
     def _darken(self, reservation: Reservation, lamps: tuple[str, ...]) -> None:
         """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off. As for a
@@ -2685,7 +2691,8 @@ class Lightdesk:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
         engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
         box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
-        only a report after the press does, and only a stream's own lamp may stay silent."""
+        only a report after the press does, of a lamp that shows what the row causes, and only a lamp that a running
+        stream drives may stay silent."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
@@ -2709,20 +2716,24 @@ class Lightdesk:
                 and not isinstance(self.winner(new.entity_id), Reservation)
             ):
                 changed.add(new.entity_id)
-            report()
+            report(event)
 
         @callback
-        def report(*_: Any) -> None:
+        def report(event: Event | None = None) -> None:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
             shown = {state.entity_id for state in states if state.state == wanted}
             changed.difference_update(shown - done)  # it only reported a level on its way
             changed.update(
                 state.entity_id
                 for state in states
-                if state.entity_id in done - shown and not isinstance(self.winner(state.entity_id), Reservation)
+                if state.entity_id in done - shown and not self._streams(state.entity_id)
             )
-            done.update(shown)
-            if states and len(shown) == len(states):
+            whole = bool(states) and len(shown) == len(states)
+            # Where the bridge carried the press out, a report counts where its lamp shows the row's state itself: a
+            # frame of a stream's lamp says nothing of lamps that showed that state before the press.
+            if sent or whole or (event is not None and event.data["entity_id"] in shown):
+                done.update(shown)
+            if whole:
                 confirmed()
 
         @callback
@@ -2743,9 +2754,9 @@ class Lightdesk:
         def expired(_now: datetime) -> None:
             # A lamp that did it and changed again got something newer than the press. In shadow nothing was sent.
             shaded = any(self.tables.room_of(lamp) in self.tables.shadow for lamp in lamps)
-            # A press its bridge carried out: only a stream's own lamp may stay silent.
+            # A press its bridge carried out: only a lamp that a running stream drives may stay silent.
             streams = all(
-                isinstance(self.winner(lamp), Reservation)
+                self._streams(lamp)
                 for lamp in lamps
                 if reachable(self.hass, lamp) and self.hass.states.get(lamp).state != wanted
             )
