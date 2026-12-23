@@ -538,8 +538,14 @@ class Lightdesk:
                     self.levels[lamp] = pending
         raw_pictures = data.get("pictures")
         for lamp, raw in raw_pictures.items() if isinstance(raw_pictures, dict) else ():
-            if self.tables.room_of(lamp) is not None and isinstance(raw, dict) and isinstance(raw.get("picture"), dict):
-                self.pictures[lamp] = PictureSend(lamp, raw["picture"], raw.get("after"))
+            if self.tables.room_of(lamp) is None:
+                continue
+            picture = raw.get("picture") if isinstance(raw, dict) else None
+            # A picture without its state cannot be sent, and a send that fails is queued again at once.
+            if not isinstance(picture, dict) or picture.get("state") not in (STATE_ON, STATE_OFF):
+                LOGGER.error("Stored picture of %s in %s could not be read, skipping", lamp, STORE_KEY)
+                continue
+            self.pictures[lamp] = PictureSend(lamp, picture, raw.get("after"))
         raw_expected = data.get("expected_brightness")
         if isinstance(raw_expected, dict):
             for lamp, raw_vals in raw_expected.items():

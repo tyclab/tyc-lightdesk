@@ -4,6 +4,7 @@ order of what waits behind it, a reboot whose reports come in either order, and 
 from __future__ import annotations
 
 import asyncio
+import json
 
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import Context
@@ -473,6 +474,36 @@ class PictureFaultTests(Faults, StreamCase):
         await self.boot()
         self.assertEqual(self.calls.take(), on(STAIRS, self.PICTURE))
         self.assertEqual(self.desk.pictures, {})
+
+    async def test_a_stored_picture_that_lost_its_state(self) -> None:
+        """A damaged store: the upper lamp's picture has no state. It is dropped at the start with one line, and the
+        lower lamp gets its picture."""
+        await self.darkened()
+        entered, _ = self.calls.hold("light", "turn_on", STAIRS[0])
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        await entered.wait()
+        await self.kill_and_start()
+        store = self.config_dir / ".storage" / "tyc_lightdesk.wishes"
+        stored = json.loads(store.read_text(encoding="utf-8"))
+        del stored["data"]["pictures"][STAIRS[0]]["picture"]["state"]
+        store.write_text(json.dumps(stored), encoding="utf-8")
+        await self.add_targets()
+        self.lamps("off")
+        self.looks()
+        try:
+            with self.assertLogs("custom_components.tyc_lightdesk", "ERROR") as logs:
+                self.assertTrue(await self.setup_engine())
+                await self.hass.async_start()
+                await asyncio.sleep(0.1)
+            errors = [record.getMessage() for record in logs.records]
+            self.assertEqual(
+                errors[:2], [f"Stored picture of {STAIRS[0]} in tyc_lightdesk.wishes could not be read, skipping"]
+            )
+            self.assertEqual(self.calls.take(), on(STAIRS[1:], self.PICTURE))
+            self.assertEqual(self.desk.pictures, {})
+        finally:
+            # A picture whose send fails is queued again at once: none may be left for the teardown to wait for.
+            self.desk.pictures.clear()
 
     async def test_a_lamp_unavailable_at_the_release(self) -> None:
         await self.darkened()
