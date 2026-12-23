@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "minor_version": 1,
+  "key": "tyc_lightdesk.wishes",
+  "data": {
+    "seq": 1,
+    "wishes": [
+      {
+        "id": "01MAFBDMJJSPS49FK9NQ24CRVD",
+        "seq": 1,
+        "slot": "hand",
+        "look": "off",
+        "address": "stairs",
+        "source": "wall_dimmer",
+        "kind": "standing",
+        "until": null,
+        "condition": null,
+        "keep_level": false,
+        "kept": {},
+        "live_kept": [],
+        "sent_to": [
+          "light.stairs_lower",
+          "light.stairs_upper"
+        ],
+        "presence": "binary_sensor.stairs_presence",
+        "clear": 600.0
+      }
+    ],
+    "shown": {
+      "light.stairs_upper": "01MAFBDMJJSPS49FK9NQ24CRVD",
+      "light.stairs_lower": "01MAFBDMJJSPS49FK9NQ24CRVD"
+    },
+    "last_wish_sent": {
+      "light.stairs_upper": "01MAFBDMJJSPS49FK9NQ24CRVD",
+      "light.stairs_lower": "01MAFBDMJJSPS49FK9NQ24CRVD"
+    },
+    "levels": {},
+    "expected_brightness": {},
+    "reservations": [],
+    "pictures": {}
+  }
+}

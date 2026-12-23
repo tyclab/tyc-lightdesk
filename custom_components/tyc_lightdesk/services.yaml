@@ -243,7 +243,8 @@ record:
   description: >-
     The engine's own record, oldest first: its sends with their answers, the calls it would have sent to a room in
     shadow, outside service calls targeting such a room, and deduplicated state reports of its lamps, plus active
-    wishes and the count of evicted entries. With a room: that room's entries, its whole holder and its sent record.
+    wishes with their start and the count of evicted entries. With a room: that room's entries, its whole holder and
+    its sent record.
   fields:
     room:
       name: Room

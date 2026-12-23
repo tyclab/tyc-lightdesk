@@ -22,8 +22,9 @@ EXAMPLE = Path(__file__).parent / "homes" / "example"
 
 # Each mistake: the file it is written to (replacing the example's file of that name, or a new one), its text, and
 # a part of the reason the engine must give.
-def control(**change: str) -> str:
-    """more.yaml with one row of the control table: a second button of the stairs' dimmer, with `change`."""
+def control(**change: str | None) -> str:
+    """more.yaml with one row of the control table: a second button of the stairs' dimmer, with `change`; None leaves
+    a key out."""
     row = {
         "event": "event.stairs_dimmer_button_2",
         "press": "short_release",
@@ -34,7 +35,20 @@ def control(**change: str) -> str:
         "by": "bridge",
         "hold": "{presence: binary_sensor.stairs_presence, clear: 60}",
     } | change
-    return "controls:\n  stairs_up:\n" + "".join(f"    {key}: {value}\n" for key, value in row.items())
+    return "controls:\n  stairs_up:\n" + "".join(
+        f"    {key}: {value}\n" for key, value in row.items() if value is not None
+    )
+
+
+def cellar(*keys: str) -> str:
+    """more.yaml with a cellar of three lamps, two of its sets, one that leaves it, and a hand_off with `keys`."""
+    return (
+        "rooms:\n  cellar:\n    lamps: [light.cellar_left, light.cellar_right, light.cellar_door]\n"
+        "    hand_off: {slot: hand, source: wall_dimmer, look: 'off', presence: binary_sensor.cellar_presence, "
+        f"{', '.join(('clear: 60', *keys))}}}\n"
+        "sets:\n  cellar_left: [light.cellar_left]\n  cellar_pair: [light.cellar_left, light.cellar_right]\n"
+        "  cellar_and_board: [light.cellar_left, light.atelier_board]\n"
+    )
 
 
 MISTAKES = {
@@ -380,6 +394,51 @@ MISTAKES = {
         "presence: binary_sensor.cellar_presence, clear: 0}\n",
         "more.yaml: rooms.cellar.hand_off.clear: a room's clear time is above zero",
     ),
+    "a room hand_off whose lamps are no address": (
+        "more.yaml",
+        cellar("lamps: attic"),
+        "more.yaml: rooms.cellar.hand_off.lamps: no room or set is named 'attic'",
+    ),
+    "a room hand_off that holds no address": (
+        "more.yaml",
+        cellar("held: attic"),
+        "more.yaml: rooms.cellar.hand_off.held: no room or set is named 'attic'",
+    ),
+    "a room hand_off whose lamps reach out of its room": (
+        "more.yaml",
+        cellar("lamps: cellar_and_board"),
+        "more.yaml: rooms.cellar.hand_off.lamps: light.atelier_board is no lamp of cellar",
+    ),
+    "a room hand_off that holds more than its lamps": (
+        "more.yaml",
+        cellar("lamps: cellar_left", "held: cellar_pair"),
+        "more.yaml: rooms.cellar.hand_off.held: light.cellar_right is no lamp of cellar_left",
+    ),
+    "a room hand_off that holds more than its room": (
+        "more.yaml",
+        cellar("held: cellar_and_board"),
+        "more.yaml: rooms.cellar.hand_off.held: light.atelier_board is no lamp of cellar",
+    ),
+    "a control row that holds no address": (
+        "more.yaml",
+        control(held="attic"),
+        "more.yaml: controls.stairs_up.held: no room or set is named 'attic'",
+    ),
+    "a control row that holds more than its lamps": (
+        "more.yaml",
+        control(lamps="reading_lamp", held="reading_corner"),
+        "more.yaml: controls.stairs_up.held: light.library_shelf is no lamp of reading_lamp",
+    ),
+    "a control row that names what it holds and takes no hold": (
+        "more.yaml",
+        control(lamps="library", held="reading_corner", hold=None),
+        "more.yaml: controls.stairs_up.held: the row takes no hold",
+    ),
+    "a control row that holds a part of a look that goes out whole": (
+        "more.yaml",
+        control(lamps="library", held="reading_corner", look="library_dusk"),
+        "more.yaml: controls.stairs_up.held: look library_dusk goes out whole: its address is all of library",
+    ),
 }
 
 
@@ -449,6 +508,33 @@ class ExampleHomeTests(TablesCase):
                 "off": (True, True),
             },
         )
+
+    async def test_what_a_hold_covers(self) -> None:
+        """A row without the keys holds its lamps, a room's hand_off its room."""
+        self.write("more.yaml", cellar() + control(held="stairs"))
+        await self.setup_engine()
+        tables = self.hass.data[DATA].tables
+        self.assertEqual(
+            {name: (row.lamps, row.held) for name, row in tables.controls.items()},
+            {
+                "stairs_off": ("stairs", "stairs"),
+                "library_off": ("library", "library"),
+                "library_most": ("library", "reading_lamp"),
+                "stairs_up": ("stairs", "stairs"),
+            },
+        )
+        parts = {
+            (): ("cellar", "cellar"),
+            ("lamps: cellar_pair",): ("cellar_pair", "cellar_pair"),
+            ("held: cellar_left",): ("cellar", "cellar_left"),
+            ("lamps: cellar_pair", "held: cellar_left"): ("cellar_pair", "cellar_left"),
+        }
+        for keys, expected in parts.items():
+            with self.subTest(keys):
+                self.write("more.yaml", cellar(*keys))
+                await self.reload()
+                hand_off = self.hass.data[DATA].tables.hand_offs["cellar"]
+                self.assertEqual((hand_off.lamps, hand_off.held), expected)
 
     async def test_action_data_is_kept_for_the_send(self) -> None:
         """Data is worked out at send time: the tables keep the template, not a value."""

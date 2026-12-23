@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.util import dt as dt_util
+from homeassistant.util.ulid import ulid_to_bytes_or_none
 
 from .tables import Look, Tables
 
@@ -54,6 +55,13 @@ class Wish:
     """A hold's sensor of someone in its room: while it reads on, the hold has no end."""
     clear: float | None = None
     """A hold's seconds from its room's last reading of nobody to its end."""
+
+    @property
+    def started(self) -> datetime | None:
+        """When the wish was handed in: an id is a ULID, whose first six bytes are that time in milliseconds."""
+        if (data := ulid_to_bytes_or_none(self.id)) is None:
+            return None
+        return dt_util.utc_from_timestamp(int.from_bytes(data[:6]) / 1000)
 
     def as_dict(self) -> dict[str, Any]:
         return {

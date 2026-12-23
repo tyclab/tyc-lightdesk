@@ -1,5 +1,6 @@
 """Streams: a reservation by handover, the player's answers for one session and arm, what may write over a stream,
-the kept picture of the lamps a reservation darkens, and a look that goes out whole beside a running stream.
+the kept picture of the lamps a reservation darkens, and a look that goes out whole beside a running stream, also one
+that may not go again.
 
 The example home's stream: the show player drives the show area, the library's shelf (on the library's bridge) and
 the atelier's board (on a board of its own). Its row lets a look that goes out whole pass beside its bridge lamps.
@@ -7,6 +8,10 @@ the atelier's board (on a board of its own). Its row lets a look that goes out w
 
 from __future__ import annotations
 
+from itertools import product
+
+from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.core import Context, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.tyc_lightdesk import DATA
@@ -513,3 +518,400 @@ class PictureTests(StreamCase):
         self.assertEqual(self.calls.take(), [])
         await self.answer("a2", armed=False)
         self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+
+
+class OnceTests(StreamCase):
+    """A standing wish whose look goes out whole and may not go again: the look goes out once, whatever takes the
+    library's lamps from it and gives them back."""
+
+    ONCE = ("hue", "activate_scene", {"entity_id": ["scene.library_dusk"], "dynamic": False})
+
+    async def boot(self) -> None:
+        (self.config_dir / "lightdesk" / "more.yaml").write_text(
+            "looks:\n  library_once:\n    lamps: library\n    again: false\n    actions:\n"
+            "      - action: hue.activate_scene\n        target: {entity_id: scene.library_dusk}\n"
+            "        data: {dynamic: false}\n"
+            "  library_low_once:\n    lamps: library\n    again: false\n    actions:\n"
+            "      - action: light.turn_on\n"
+            f"        target: {{entity_id: [{', '.join(LIBRARY)}]}}\n        data: {{brightness: 40}}\n",
+            encoding="utf-8",
+        )
+        await super().boot()
+
+    async def once(self) -> str:
+        return await self.wish(slot="rule", look="library_once", address="library", source="dusk_rule")
+
+    async def stream(self) -> None:
+        await self.reserve()
+        await self.answer(armed=True)
+
+    async def restart(self) -> None:
+        await self.kill_and_start()
+        await self.boot()
+
+    async def test_handed_before_a_stream(self) -> None:
+        await self.once()
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        await self.stream()
+        await self.answer(armed=False)
+        self.assertEqual(self.holder(SHELF), "dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_handed_during_a_stream(self) -> None:
+        await self.stream()
+        await self.once()
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        await self.answer(armed=False)
+        self.assertEqual(self.holder(SHELF), "dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_handed_between_a_streams_reserve_and_its_run(self) -> None:
+        await self.reserve()
+        await self.once()
+        self.assertEqual(self.calls.take(), [])
+        await self.answer(armed=True)
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_stream_that_never_ran(self) -> None:
+        """The look waited for the shelf, so it goes out when the stream lets go, and once."""
+        await self.reserve()
+        await self.once()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        await self.stream()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_wish_that_ends_during_a_stream_leaves_the_picture(self) -> None:
+        """The stream darkened the ceiling and the reading lamp. A look that may not go again left them as they were, so
+        its wish's end takes nothing from them; the end of a wish whose look stood takes the light with it."""
+        lit = {"brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000}
+        picture = {"brightness": 100, "color_temp_kelvin": 3000}
+        for look, back in (("library_once", on(LIBRARY[:2], picture)), ("warm_low", [])):
+            for again in (False, True):
+                with self.subTest(look, restart=again):
+                    wish = await self.wish(slot="rule", look=look, address="library", source="dusk_rule")
+                    for lamp in LIBRARY:
+                        self.hass.states.async_set(lamp, "on", lit)
+                    await self.reserve(darken="library", keep=True)
+                    await self.answer(armed=True)
+                    await self.call("release", id=wish)
+                    await self.settle()
+                    if again:
+                        await self.restart()
+                        for lamp in LIBRARY[:2]:
+                            self.hass.states.async_set(lamp, "off")
+                    self.calls.take()
+                    await self.answer(armed=False)
+                    self.assertEqual(self.calls.take(), back)
+
+    async def test_the_picture_is_not_given_back_over_something_newer(self) -> None:
+        """As above, and before the show ends someone or something else had the darkened lamps."""
+
+        async def wish(slot: str, look: str, source: str) -> None:
+            await self.call("release", id=await self.wish(slot=slot, look=look, address="library", source=source))
+
+        async def lit() -> None:
+            self.hass.states.async_set(LIBRARY[0], "on", {"brightness": 33})
+
+        newer = {
+            "a hand's off over the show": lambda: wish("hand", "off", "library_remote"),
+            "a hand's off beneath the show": lambda: wish("hand", "off", "wall_dimmer"),
+            "Away's off": lambda: wish("away", "off", "away_mode"),
+            "a later look": lambda: wish("rule", "library_low_once", "stairs_motion"),
+            "an off without a hold": lambda: self.call(
+                "command", action="recall", look="off", address="library", source="library_remote"
+            ),
+            "the ceiling lit by a person": lit,
+        }
+        for (what, happens), ended, again in product(newer.items(), ("before", "during"), (False, True)):
+            with self.subTest(what, wish_ended=ended, restart=again):
+                rule = await self.wish(slot="rule", look="library_once", address="library", source="dusk_rule")
+                if ended == "before":
+                    await self.call("release", id=rule)
+                for lamp in LIBRARY:
+                    self.hass.states.async_set(lamp, "on", {"brightness": 100})
+                await self.reserve(darken="library", keep=True)
+                await self.answer(armed=True)
+                if ended == "during":
+                    await self.call("release", id=rule)
+                await self.settle()
+                await happens()
+                await self.settle()
+                before = [self.hass.states.get(lamp) for lamp in LIBRARY[:2]]
+                if again:
+                    await self.restart()
+                    for state in before:
+                        self.hass.states.async_set(state.entity_id, state.state, state.attributes)
+                self.calls.take()
+                await self.answer(armed=False)
+                dark = LIBRARY[1:2] if happens is lit else []
+                self.assertEqual(
+                    [call[2]["entity_id"] for call in self.calls.take()], [[lamp] for lamp in dark], before
+                )
+
+    async def test_a_step_down_during_a_stream_leaves_the_dark_lamps_their_pictures(self) -> None:
+        """It reaches the lit lamps alone: nothing came for those the stream darkened."""
+        slots = self.config_dir / "lightdesk" / "slots.yaml"
+        text = slots.read_text()
+        self.assertIn("wall_dimmer: {slots: [hand]}", text)
+        slots.write_text(
+            text.replace("wall_dimmer: {slots: [hand]}", "wall_dimmer: {slots: [hand], regardless: [step]}")
+        )
+        await self.reload()
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", {"brightness": 100})
+        await self.reserve(darken="library", keep=True)
+        await self.answer(armed=True)
+        self.hass.states.async_set(LIBRARY[0], "on", {"brightness": 100})
+        await self.settle()
+        self.calls.take()
+        await self.call(
+            "command", action="step", step="quarter", direction="down", address="library", source="wall_dimmer"
+        )
+        await self.settle()
+        self.assertEqual([call[2]["entity_id"] for call in self.calls.take()], [[LIBRARY[0], LIBRARY[2]]])
+        await self.answer(armed=False)
+        self.assertEqual([call[2]["entity_id"] for call in self.calls.take()], [[LIBRARY[1]]])
+
+    async def test_the_end_of_a_hold(self) -> None:
+        await self.once()
+        self.calls.take()
+        for address in ("library", "reading_lamp"):
+            with self.subTest(address):
+                hand = await self.wish(slot="hand", look="off", address=address, source="wall_dimmer")
+                self.calls.take()
+                await self.call("release", id=hand)
+                await self.settle()
+                self.assertEqual(self.holder("light.library_reading"), "dusk_rule")
+                self.assertEqual(self.calls.take(), [])
+
+    async def test_a_lamp_that_comes_back(self) -> None:
+        await self.stream()
+        await self.once()
+        await self.answer(armed=False)
+        self.calls.take()
+        for lamp in LIBRARY:
+            with self.subTest(lamp):
+                self.hass.states.async_set(lamp, STATE_UNAVAILABLE)
+                await self.settle()
+                self.hass.states.async_set(lamp, "on", {"brightness": 90})
+                await self.settle()
+                self.assertEqual(self.calls.take(), [])
+
+    async def test_a_reload_and_a_restart(self) -> None:
+        """Also between the hand-in and the stream's end."""
+        await self.stream()
+        await self.once()
+        self.calls.take()
+        await self.reload()
+        self.assertEqual(self.calls.take(), [])
+        await self.restart()
+        self.assertEqual(self.holder(SHELF), "show_player")
+        self.assertEqual(self.calls.take(), [])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+        await self.reload()
+        await self.restart()
+        self.assertEqual(self.holder(SHELF), "dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_one_whose_lamps_were_held_goes_out_once(self) -> None:
+        hand = await self.wish(slot="hand", look="off", address="reading_lamp", source="wall_dimmer")
+        self.calls.take()
+        await self.once()
+        await self.restart()
+        self.assertEqual(self.calls.take(), [])
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        hand = await self.wish(slot="hand", look="off", address="reading_lamp", source="wall_dimmer")
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_one_whose_lamps_were_unreachable_goes_out_once(self) -> None:
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, STATE_UNAVAILABLE)
+        await self.settle()
+        await self.once()
+        self.assertEqual(self.calls.take(), [])
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "off")
+            await self.settle()
+        self.assertEqual(self.calls.take(), [self.ONCE])
+
+    def level(self, lamp: str = SHELF) -> int:
+        return self.hass.states.get(lamp).attributes["brightness"]
+
+    async def low_once(self) -> None:
+        """A look that may not go again and sets a level of its own."""
+        await self.wish(slot="rule", look="library_low_once", address="library", source="dusk_rule")
+
+    async def raised(self) -> str:
+        """A hand sets the library to 255 and keeps the level."""
+        hand = await self.wish(slot="hand", look="alarm_red", address="library", source="wall_dimmer", keep_level=True)
+        self.assertEqual(self.level(), 255)
+        return hand
+
+    async def kept(self) -> str:
+        """As `raised`, over a library lit at 90."""
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "on", {"brightness": 90})
+        await self.settle()
+        return await self.raised()
+
+    async def test_a_kept_level_that_a_stream_holds_back(self) -> None:
+        """The look goes out beside the stream, and not again at its end: the shelf gets its own level all the same."""
+        hand = await self.kept()
+        await self.stream()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.calls.take()
+        await self.once()
+        self.assertEqual(self.calls.take()[0], self.ONCE)
+        self.assertEqual(self.level(), 255)
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [SHELF]})])
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_kept_level_over_a_look_that_went_out(self) -> None:
+        """The hand's look ends over one that went out before it: each lamp gets its own level, and no look."""
+        await self.once()
+        hand = await self.kept()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(), [("light", "turn_on", {"brightness": 90, "entity_id": [lamp]}) for lamp in LIBRARY]
+        )
+
+    async def test_a_kept_level_over_a_look_with_a_level_of_its_own(self) -> None:
+        """The hand kept the look's level, and the look does not go again: each lamp gets the level with the next look
+        that sets none."""
+        await self.low_once()
+        hand = await self.raised()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        await self.wish(slot="rule", look="library_bright", address="library", source="dusk_rule")
+        self.assertEqual(
+            self.calls.take()[1:], [("light", "turn_on", {"brightness": 40, "entity_id": [lamp]}) for lamp in LIBRARY]
+        )
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_look_with_a_level_of_its_own_after_a_kept_level(self) -> None:
+        """It goes out beside the stream that holds the shelf back: its level is the newer one, for the shelf too, also
+        where the shelf reports nothing while it streams."""
+        hand = await self.kept()
+        await self.stream()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(list(self.desk.levels), LIBRARY)
+
+        async def turn_on(call: ServiceCall) -> None:
+            self.calls.made.append((call.domain, call.service, dict(call.data)))
+
+        self.hass.services.async_register("light", "turn_on", turn_on)
+        self.calls.take()
+        await self.low_once()
+        self.assertEqual(self.calls.take(), [("light", "turn_on", {"entity_id": LIBRARY, "brightness": 40})])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_kept_level_of_a_lamp_a_person_switched_off(self) -> None:
+        """The shelf is dark at the hand's end: what it was owed is over. It keeps the level a person lights it at."""
+        await self.once()
+        hand = await self.kept()
+        self.hass.states.async_set(SHELF, "off")
+        await self.settle()
+        await self.call("release", id=hand)
+        await self.settle()
+        await self.call("command", action="recall", look="off", address="library", source="wall_dimmer")
+        await self.settle()
+        self.calls.take()
+        self.hass.states.async_set(SHELF, "on", {"brightness": 33})
+        await self.settle()
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual(self.calls.take(), on(STAIRS, WARM_LOW))
+        self.assertEqual(self.level(), 33)
+        self.assertEqual(self.desk.levels, {})
+
+    async def test_a_kept_level_of_a_lamp_that_comes_back_dark(self) -> None:
+        """What it was owed is over in the store too."""
+        await self.once()
+        hand = await self.kept()
+        self.hass.states.async_remove(SHELF)
+        await self.settle()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(list(self.desk.levels), [SHELF])
+        self.hass.states.async_set(SHELF, "off")
+        await self.settle()
+        self.assertEqual(self.desk.levels, {})
+        await self.kill_and_start()
+        await self.add_targets()
+        self.lamps("on", brightness=33)
+        self.looks()
+        self.assertTrue(await self.setup_engine())
+        await self.start()
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_kept_level_under_a_kept_picture(self) -> None:
+        """A stream darkens the library before it got its own level back, and kept the picture of the hand's: at its
+        end each lamp gets that picture, and then its own level."""
+        await self.once()
+        hand = await self.kept()
+        self.calls.refuse("light", "turn_on", len(LIBRARY))
+        await self.call("release", id=hand)
+        await self.settle()
+        await self.reserve(darken="library", keep=True)
+        await self.answer(armed=True)
+        self.assertEqual([self.hass.states.get(lamp).state for lamp in LIBRARY[:2]], ["off", "off"])
+        for key in list(self.desk.failures):
+            self.desk._clear_failure(key)
+        await self.answer(armed=False, restore=True)
+        self.assertEqual([self.level(lamp) for lamp in LIBRARY[:2]], [90, 90])
+
+    async def test_a_kept_level_waits_for_the_look(self) -> None:
+        """The look waits for a stream's answer, and its bridge refuses it twice: the levels wait for the look."""
+        hand = await self.kept()
+        await self.once()
+        await self.reserve()
+        self.calls.take()
+        await self.call("release", id=hand)
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        self.calls.refuse("hue", "activate_scene", 2)
+        await self.answer(armed=True)
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        for sent in ([self.ONCE], []):  # tried again at the next decision, then not before its time
+            self.desk._decide()
+            await self.settle()
+            self.assertEqual(self.calls.take(), sent)
+        for key in list(self.desk.failures):
+            self.desk._clear_failure(key)
+        self.desk._decide()
+        await self.settle()
+        self.assertEqual(
+            self.calls.take(),
+            [self.ONCE, *(("light", "turn_on", {"brightness": 90, "entity_id": [lamp]}) for lamp in LIBRARY[:2])],
+        )
+
+    async def test_a_change_from_outside_before_its_retry(self) -> None:
+        """The scene is refused beside the stream and a person sets the ceiling: the stream's end does not send the
+        scene over that."""
+        await self.stream()
+        self.calls.refuse("hue", "activate_scene")
+        await self.once()
+        self.assertEqual(self.calls.take(), [self.ONCE])
+        person = Context(user_id="person_1")
+        self.hass.states.async_set(LIBRARY[0], "on", {"brightness": 40}, context=person)
+        await self.settle()
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), [])

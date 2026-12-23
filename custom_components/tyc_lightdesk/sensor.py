@@ -82,7 +82,7 @@ class LightState(RoomEntity):
 
 class Holder(RoomEntity):
     """Who holds the room's lamps: its state names the winning sources; its attributes the winner per lamp, what
-    waits and why, and the looks that are gone."""
+    waits and why, the looks that are gone, each winning source with its looks, and each hold with its start and end."""
 
     KIND = "holder"
 

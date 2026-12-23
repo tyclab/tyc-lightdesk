@@ -23,7 +23,8 @@ A hand is a row of the control table, or a room's `hand_off` fallback for lit la
 is a new event of the row's control and kind; when the row's lamps report what the row causes, the press takes a hold:
 a wish of the row's source with an end that is stored, none while the row's room reads someone and the row's time
 after it read nobody. Where the control's bridge carries the press out, only a report after the press counts; where
-the engine does, its recall must have been sent to every target.
+the engine does, its recall must have been sent to every target. A hold may cover a part of the lamps that confirm it.
+An off the engine sent is no hand's, nor is one that a script it called sends later: such a call has no user.
 
 A room in shadow is decided as usual, and nothing is sent to its lamps: each call that would go to them is recorded
 instead, beside outside service calls targeting the room and deduplicated reports of its lamps, and counts as shown.
@@ -75,7 +76,7 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.template import Template, result_as_boolean
 from homeassistant.util import dt as dt_util
-from homeassistant.util.ulid import ulid_now
+from homeassistant.util.ulid import ulid_at_time, ulid_now
 
 from .send import (
     NO_ANSWER,
@@ -125,6 +126,8 @@ UPTIME_WAIT = 60.0
 RECORD = 2000
 """Entries the engine's own record keeps: sends, shadow would-sends, observed shadow calls and lamp reports."""
 ATTRIBUTES = 8192
+"""Bytes a sent record's attributes may take."""
+RECORDED = 16000
 """Bytes a holder's attributes may take; the recorder drops an entity's attributes past 16384."""
 RETRY_BASE = 5.0
 RETRY_CAP = 60.0
@@ -336,6 +339,18 @@ def _calls_turn_off(look: Look | None, calls: list[Call]) -> bool:
     return True
 
 
+def _fade(data: dict[str, Any]) -> float:
+    """The seconds of a light call's transition: its lamps may report what it sets only at its end."""
+    try:
+        return max(0.0, float(data["transition"]))
+    except KeyError, TypeError, ValueError:
+        return 0.0
+
+
+def _brighter(old: State, new: State) -> bool:
+    return (new.attributes.get("brightness") or 0) > (old.attributes.get("brightness") or 0)
+
+
 def _steps_to_off(state: State | None, pct: int) -> bool:
     """Whether Home Assistant switches a light off for a step of `pct` percent: it works the new level out from the
     light's own in whole percent and switches the light off where none is left (`process_turn_on_params` in
@@ -411,7 +426,11 @@ class Lightdesk:
         self.sent_off: dict[str, float] = {}
         """Per lamp, the loop time at which the engine last sent an off call to it."""
         self.rule_off: dict[str, float] = {}
-        """Per lamp, the loop time at which a non-user service call turned it off."""
+        """Per lamp, the loop time at which a service call without a user turned it off, a rule's or one of a script
+        the engine called."""
+        self.fades: dict[str, float] = {}
+        """Per lamp, the loop time at which the transition of the last off of the engine, or of a script it called,
+        ends: its lamps may report off only then."""
         self.expected_brightness: dict[str, set[int]] = {}
         """Per lamp, brightness readings already explained by pre-override state or accepted sends."""
         self.sending: dict[str, int] = {}
@@ -677,6 +696,8 @@ class Lightdesk:
         """The lamps changed after a look or a picture for them did not go out: it is not sent over that change. Its
         lamps count as showing it, as when the change had come after it went out. `state`: what a lamp reported; None
         for a command the engine carried out."""
+        if state is None:
+            self._outdate(lamps)
         dropped = False
         for key, failure in list(self.failures.items()):
             holder, _ = key
@@ -697,7 +718,7 @@ class Lightdesk:
                     if self.decision.winners.get(lamp) == holder:
                         self.shown[lamp] = holder
                         self.last_wish_sent[lamp] = holder
-                self.wishes[holder].sent_to.update(failure.lamps)
+                self._count_sent(self.wishes[holder], failure.lamps)
             else:
                 continue
             LOGGER.info("%s changed from outside: %s is not tried again", ", ".join(changed), " ".join(key))
@@ -706,6 +727,17 @@ class Lightdesk:
         if dropped:
             self._decide()
             self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    def _count_sent(self, wish: Wish, lamps: tuple[str, ...], shadow: bool = False) -> tuple[str, ...]:
+        """A look that goes out whole went out once for all its lamps: also for those Home Assistant could not reach and
+        those a stream it passed beside holds. In `shadow` it was recorded for the lamps there only. Answers the lamps
+        it counts for."""
+        if self.tables.looks[wish.look].kind != "values":
+            lamps = lamps_of(self.tables, wish)
+            if shadow:
+                lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
+        wish.sent_to.update(lamps)
+        return lamps
 
     @callback
     def _clear_failures_beneath(self, holder: str, lamps: tuple[str, ...]) -> None:
@@ -741,10 +773,11 @@ class Lightdesk:
     ) -> str:
         """Take a wish and answer with its id, or refuse it with the reason.
 
-        A hold gives its room's `presence` and `clear` time; `shown` are the lamps that show its look already.
+        A hold gives its room's `presence` and `clear` time; `shown` are the lamps that show its look already. The id
+        carries the wish's start, by Home Assistant's clock.
         """
         wish = Wish(
-            id=ulid_now(),
+            id=ulid_at_time(dt_util.utcnow().timestamp()),
             seq=self.seq + 1,
             slot=slot,
             look=look,
@@ -780,6 +813,7 @@ class Lightdesk:
                 old.live_kept = {lamp for lamp in old.live_kept if lamp not in lamps}
             ended.append(old)
         self.wishes[wish.id] = wish
+        self._outdate(self.tables.lamps(address) or ())
         for lamp in self.tables.lamps(address) or ():
             self._clear_failure(("level", lamp))
         # Lamps that show its look already count as shown, where it wins on them.
@@ -980,6 +1014,10 @@ class Lightdesk:
         wish = self.wishes.get(item.after) if item.after else None
         return wish is not None and self.tables.looks[wish.look].again
 
+    def _got_look(self, lamp: str, wish: Wish) -> bool:
+        """Whether the lamp got the wish's look: it shows it, or the look went out once and is not sent again."""
+        return self.shown.get(lamp) == wish.id or (not self.tables.looks[wish.look].again and lamp in wish.sent_to)
+
     @callback
     def _schedule_level(self, lamp: str) -> None:
         """Queue a pending level restore when due and not already accompanying a queued LookSend."""
@@ -1001,7 +1039,7 @@ class Lightdesk:
             return
         if (winner.id, lamp) in self.queued:
             return
-        if self.shown.get(lamp) != winner.id:
+        if not self._got_look(lamp, winner):
             return
         look = self.tables.looks[winner.look]
         if not is_wled:
@@ -1009,6 +1047,10 @@ class Lightdesk:
                 return
             state = self.hass.states.get(lamp)
             if state is None or state.state != STATE_ON:
+                # Beneath a look that is not sent again a dark lamp is owed nothing, unless a kept picture lights it.
+                dark = state is not None and state.state == STATE_OFF and self.shown.get(lamp) != winner.id
+                if dark and lamp not in self.pictures and self._consume_level(lamp, shadow=in_shadow):
+                    self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
                 return
         self.level_queued.add(lamp)
         self._put(target_of(self.hass, lamp), LevelSend(lamp))
@@ -1204,6 +1246,8 @@ class Lightdesk:
             self.sending[lamp] = self.sending.get(lamp, 0) + 1
             if turns_off or lamp in off:
                 self.sent_off[lamp] = now
+            elif self.fades.get(lamp, now) > now:
+                self.fades[lamp] = now  # this call ends a fade to off that is under way
         for domain, action, _data, called in calls:
             if (domain, action) == ("light", "turn_off") and called:
                 ids = called.get("entity_id", [])
@@ -1257,6 +1301,7 @@ class Lightdesk:
             lamps = tuple(lamp for lamp in lamps if lamp not in shadow)
         explicit = self._stamp_before_send(calls, lamps, look_obj, off)
         turns_off = _calls_turn_off(look_obj, calls) or (bool(lamps) and set(lamps) <= set(off))
+        sent_calls = [] if sent_calls is None else sent_calls
         try:
             answer = await async_send(self.hass, calls, each, sent_calls)
         finally:
@@ -1265,6 +1310,14 @@ class Lightdesk:
                     self.sending[lamp] = count
                 else:
                     self.sending.pop(lamp, None)
+        if answer.answer == REFUSED:
+            for domain, action, _, called in (call for call in calls if call not in sent_calls):
+                ids = (called or {}).get("entity_id", [])
+                ids = [ids] if isinstance(ids, str) else list(ids)
+                if (domain, action) == ("light", "turn_off") and set(called or ()) != {"entity_id"}:
+                    ids += lamps  # it names them by their area or device
+                for lamp in self._expand_entities(ids):
+                    self.fades.pop(lamp, None)
         # A call that was refused or got no answer may have changed the lamps all the same.
         if explicit or answer.answer != REFUSED:
             self._commit_expected_brightness(explicit, turns_off, lamps)
@@ -1485,9 +1538,9 @@ class Lightdesk:
         if answer.answer == SHADOW:
             # Held back by a room in shadow: shown there only, and it goes to its other lamps once none is in shadow.
             lamps = tuple(lamp for lamp in lamps if self.tables.room_of(lamp) in self.tables.shadow)
-            showing = tuple(lamp for lamp in showing if self.tables.room_of(lamp) in self.tables.shadow)
+        counted = self._count_sent(wish, lamps, shadow=answer.answer == SHADOW)
         if sets_level and not wish.keep_level:
-            for lamp in lamps:
+            for lamp in lamps if look.again else counted:  # it is newer than what a lamp was owed
                 self._consume_level(lamp, shadow=(answer.answer == SHADOW))
         for lamp in lamps:
             current_winner = self.decision.winners.get(lamp)
@@ -1510,8 +1563,6 @@ class Lightdesk:
                     self._consume_level(lamp, shadow=(answer.answer == SHADOW))
                 else:
                     self._schedule_level(lamp)
-        # A look that goes out whole went out once for all its lamps, also those Home Assistant could not reach.
-        wish.sent_to.update(lamps if look.kind == "values" else showing)
         return wish
 
     async def _keep_levels(self, wish: Wish, lamps: tuple[str, ...]) -> None:
@@ -1555,7 +1606,7 @@ class Lightdesk:
         winner = self.winner(lamp)
         if winner is None or isinstance(winner, Reservation):
             return
-        if self.shown.get(lamp) != winner.id:
+        if not self._got_look(lamp, winner):
             return
         look = self.tables.looks[winner.look]
         try:
@@ -1563,7 +1614,8 @@ class Lightdesk:
         except HomeAssistantError:
             return
         if _calls_set_level(look, look_calls):
-            if self._consume_level(lamp, shadow=in_shadow):
+            # A lamp that does not show such a look, which is not sent again, is owed its level until the next one.
+            if self.shown.get(lamp) == winner.id and self._consume_level(lamp, shadow=in_shadow):
                 await self._save()
             return
         off_target = _calls_turn_off(look, look_calls)
@@ -1703,11 +1755,15 @@ class Lightdesk:
                 # Do not capture an earlier unkept arm's own darkness as the pre-stream picture.
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
+                winner = before.winners.get(lamp)
+                once = winner is None or (
+                    winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
+                )
                 if (owed := self.pictures.get(lamp)) is not None:
                     # Still dark by the stream before: what it showed before that one.
-                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": owed.picture}
+                    reservation.picture[lamp] = {"winner": winner, "once": once, "state": owed.picture}
                 elif (state := self.hass.states.get(lamp)) is not None and state.state in (STATE_ON, STATE_OFF):
-                    reservation.picture[lamp] = {"winner": before.winners.get(lamp), "state": picture_of(state)}
+                    reservation.picture[lamp] = {"winner": winner, "once": once, "state": picture_of(state)}
         self.reservations[source] = reservation
         LOGGER.info(
             "Stream of %s reserved for session %s, arm %s: %s%s",
@@ -1776,20 +1832,40 @@ class Lightdesk:
         return {"result": "released"}
 
     @callback
+    def _outdate(self, lamps: tuple[str, ...]) -> None:
+        """A wish, a command or an off by hand came for these lamps after a stream kept their picture: the picture
+        no longer outlives the wish it was made under."""
+        kept = [
+            reservation.picture[lamp]
+            for reservation in self.reservations.values()
+            for lamp in lamps
+            if reservation.picture.get(lamp, {}).get("once", False)
+        ]
+        for picture in kept:
+            picture["once"] = False
+        if kept:
+            self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    @callback
     def _let_go(self, reservation: Reservation, restore: bool) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
-        lamp is still dark by it and the wish that won on it at the reserve wins again. Where that wish's look goes out
-        whole to other lamps of it, the picture follows that look."""
+        lamp is still dark by it and the wish that won on it at the reserve wins again. It gets it too where nothing
+        wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
+        to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}
         for lamp, kept in reservation.picture.items() if restore else ():
             after = self.decision.winners.get(lamp)
-            if self.shown.get(lamp) != reservation.id or after != kept["winner"]:
-                continue
-            if after is not None and after not in self.wishes:
+            if after is not None:
+                back = after == kept["winner"] and after in self.wishes
+            else:
+                lit = (state := self.hass.states.get(lamp)) is not None and state.state == STATE_ON
+                once = kept.get("once", kept["winner"] is None)  # a store of v0.2 has no such key
+                back = once and kept["winner"] not in self.wishes and not lit
+            if self.shown.get(lamp) != reservation.id or not back:
                 continue
             self._clear_failure(("picture", lamp))
             self.pictures[lamp] = PictureSend(lamp, kept["state"], after)
@@ -1848,9 +1924,12 @@ class Lightdesk:
         return None
 
     def holder(self, room: str) -> dict[str, Any]:
-        """Per lamp its winner; per wish of the room's lamps that waits, its lamps and why; the looks that are gone."""
+        """Per lamp its winner; per wish of the room's lamps that waits, its lamps and why; the looks that are gone; per
+        source that wins a lamp, the number of its lamps and its looks; every hold on a lamp of the room, also one that
+        waits under a higher slot."""
         lamps = self.tables.rooms.get(room, ())
         winners = {}
+        sources: dict[str, dict[str, Any]] = {}
         for lamp in lamps:
             holder = self.winner(lamp)
             if holder is None:
@@ -1870,6 +1949,11 @@ class Lightdesk:
                 winners[lamp] = info
             else:
                 winners[lamp] = {"id": holder.id, "slot": holder.slot, "source": holder.source}
+            if holder is not None:
+                source = sources.setdefault(holder.source, {"lamps": 0, "looks": []})
+                source["lamps"] += 1
+                if isinstance(holder, Wish) and holder.look not in source["looks"]:
+                    source["looks"].append(holder.look)
         waits = {}
         for wish_id, why in self.why_waiting().items():
             mine = {lamp: reason for lamp, reason in why.items() if lamp in lamps}
@@ -1881,28 +1965,42 @@ class Lightdesk:
             for wish_id, wish in self.wishes.items()
             if wish_id in self.gone and set(lamps_of(self.tables, wish)) & set(lamps)
         }
-        return {"lamps": winners, "waits": waits, "gone": gone, "shadow": room in self.tables.shadow}
+        holds = [
+            {
+                "source": wish.source,
+                "start": wish.started.isoformat() if wish.started is not None else None,
+                "end": wish.until.isoformat() if wish.until is not None else None,
+            }
+            for wish in sorted(self.wishes.values(), key=lambda wish: wish.seq)
+            if wish.presence is not None and set(lamps_of(self.tables, wish)) & set(lamps)
+        ]
+        return {
+            "lamps": winners,
+            "waits": waits,
+            "gone": gone,
+            "shadow": room in self.tables.shadow,
+            "sources": sources,
+            "holds": holds,
+        }
 
     def holder_attributes(self, room: str) -> dict[str, Any]:
-        """The holder, small enough for the recorder. Where it is too long, its waits give their number of lamps
-        only; then its lamps are counted per winning source; then its waits and gone looks are counted. The whole
-        holder is in the action `record`."""
+        """The holder, small enough for the recorder: its sources and holds always, and the rest where it fits beside
+        them. Where it does not, its waits give their number of lamps only; then its lamps are left out; then its waits
+        and gone looks are counted. The whole holder is in the action `record`."""
         holder = self.holder(room)
-        if len(json.dumps(holder)) > ATTRIBUTES:
+        named = {key: holder.pop(key) for key in ("sources", "holds")}
+        limit = RECORDED - len(json.dumps(named))
+        if len(json.dumps(holder)) > limit:
             for wait in holder["waits"].values():
                 wait["lamps"] = len(wait["lamps"])
-        if len(json.dumps(holder)) > ATTRIBUTES:
-            sources: dict[str, int] = {}
-            for winner in holder.pop("lamps").values():
-                source = winner["source"] if winner else "none"
-                sources[source] = sources.get(source, 0) + 1
-            holder["sources"] = sources
-        if len(json.dumps(holder)) > ATTRIBUTES:
+        if len(json.dumps(holder)) > limit:
+            del holder["lamps"]
+        if len(json.dumps(holder)) > limit:
             holder["waits"], holder["gone"] = len(holder["waits"]), len(holder["gone"])
-        return holder
+        return {**holder, **named}
 
     def active_wishes(self, room: str | None = None) -> list[dict[str, Any]]:
-        """Active wishes, optionally filtered to those touching `room`, with expiry and hold metadata."""
+        """Active wishes, optionally filtered to those touching `room`, with start, expiry and hold metadata."""
         room_lamps = set(self.tables.rooms.get(room, ())) if room is not None else None
         items: list[dict[str, Any]] = []
         for wish in sorted(self.wishes.values(), key=lambda w: w.seq):
@@ -1915,6 +2013,7 @@ class Lightdesk:
                 "look": wish.look,
                 "address": wish.address,
                 "kind": wish.kind,
+                "started": wish.started.isoformat() if wish.started is not None else None,
                 "until": wish.until.isoformat() if wish.until is not None else None,
             }
             if wish.presence is not None:
@@ -2050,7 +2149,7 @@ class Lightdesk:
             expanded.append(entity_id)
             if (state := self.hass.states.get(entity_id)) is not None:
                 members = state.attributes.get("entity_id")
-                if isinstance(members, (list, tuple)):
+                if isinstance(members, (list, tuple, set, frozenset)):  # a bridge's room gives a set
                     for member in members:
                         if isinstance(member, str) and member not in seen:
                             stack.append(member)
@@ -2068,12 +2167,14 @@ class Lightdesk:
 
     @callback
     def _service_called(self, event: Event) -> None:
-        """Record outside service calls targeting a room in shadow, and stamp non-user off calls for hand_off."""
-        if (not self.tables.shadow and not self.tables.hand_offs) or event.context.id in OWN_CONTEXTS:
+        """Record outside service calls targeting a room in shadow, and stamp non-user off calls for hand_off: a light's
+        also where the engine made it or a script the engine called, which carries the engine's context on."""
+        if not self.tables.shadow and not self.tables.hand_offs:
             return
         domain = event.data.get("domain")
         service = event.data.get("service")
-        if domain not in OBSERVED_DOMAINS or not isinstance(service, str):
+        own = event.context.id in OWN_CONTEXTS
+        if domain not in OBSERVED_DOMAINS or not isinstance(service, str) or (own and domain != "light"):
             return
         raw_data = event.data.get("service_data")
         service_data = dict(raw_data) if isinstance(raw_data, dict) else {}
@@ -2116,7 +2217,8 @@ class Lightdesk:
                     for lamp in room_lamps:
                         if lamp not in matched_lamps and self._entity_area(lamp, ent_reg, dev_reg) in area_set:
                             matched_lamps.append(lamp)
-        for look in self.tables.looks.values():
+        # An outside call may reach lamps by a look's scene, or name none; an own call switches the lights it names.
+        for look in () if own else self.tables.looks.values():
             look_lamps = self.tables.lamps(look.lamps) or () if look.lamps else ()
             if not look_lamps:
                 continue
@@ -2139,8 +2241,10 @@ class Lightdesk:
                 for lamp in matched_lamps:
                     if self.tables.room_of(lamp) in self.tables.hand_offs:
                         self.rule_off[lamp] = now
+                        if own:
+                            self.fades[lamp] = now + _fade(service_data)
 
-        if not self.tables.shadow:
+        if own or not self.tables.shadow:
             return
         lamps = [lamp for lamp in matched_lamps if self.tables.room_of(lamp) in self.tables.shadow]
         rooms = {self.tables.room_of(lamp) for lamp in lamps} - {None}
@@ -2235,10 +2339,15 @@ class Lightdesk:
             and not new.attributes.get(ATTR_RESTORED)
         ):
             booting = self.booting.get(lamp, -math.inf) >= self.hass.loop.time()
+            hand_off = self.tables.hand_offs.get(room)
+            off_starts = (self.tables.lamps(hand_off.lamps) or ()) if hand_off is not None else ()
             if new.state == STATE_ON:
+                if lamp in off_starts and (old.state == STATE_OFF or _brighter(old, new)):
+                    for other in off_starts:  # lit during their fade to off: their off after that is not the fade's
+                        self.fades.pop(other, None)
                 self._check_outside_brightness(lamp, old, new)
-            elif new.state == STATE_OFF and old.state == STATE_ON and room in self.tables.hand_offs:
-                self._check_hand_off(self.tables.hand_offs[room], new)
+            elif new.state == STATE_OFF and old.state == STATE_ON and lamp in off_starts:
+                self._check_hand_off(hand_off, new)
             if (
                 lamp not in self.sending
                 and not booting
@@ -2346,27 +2455,28 @@ class Lightdesk:
 
     @callback
     def _check_hand_off(self, hand_off: HandOff, new: State) -> None:
-        """Start a room's configured hand_off hold when all reachable lamps report off from outside the engine."""
+        """Start a room's configured hand_off hold when all reachable lamps of the row report off from outside the
+        engine."""
         if new.context.parent_id is not None and new.context.user_id is None:
             return
-        room_lamps = self.tables.rooms.get(hand_off.room, ())
+        lamps = self.tables.lamps(hand_off.lamps) or ()
         for row_name in self.waiting:
             row = self.tables.controls.get(row_name)
-            if row and set(self.tables.lamps(row.lamps) or ()) & set(room_lamps):
+            if row and set(self.tables.lamps(row.lamps) or ()) & set(lamps):
                 return
         states = [
-            state
-            for lamp in room_lamps
-            if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp)) is not None
+            state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp)) is not None
         ]
         if not states or any(state.state != STATE_OFF for state in states):
             return
         seen = tuple(state.entity_id for state in states)
         if new.context.user_id is None:
             now = self.hass.loop.time()
-            if any(now - self.sent_off.get(lamp, -math.inf) <= HAND_OFF_GRACE for lamp in seen):
-                return
-            if any(now - self.rule_off.get(lamp, -math.inf) <= HAND_OFF_GRACE for lamp in seen):
+            if any(
+                now - stamps.get(lamp, -math.inf) <= HAND_OFF_GRACE
+                for stamps in (self.sent_off, self.rule_off, self.fades)
+                for lamp in seen
+            ):
                 return
             if any(
                 (win_id := self.decision.winners.get(lamp)) in self.wishes
@@ -2390,23 +2500,26 @@ class Lightdesk:
                 w
                 for w in self.wishes.values()
                 if (w.slot, w.source, w.look, w.address)
-                == (hand_off.slot, hand_off.source, hand_off.look, hand_off.room)
+                == (hand_off.slot, hand_off.source, hand_off.look, hand_off.held)
             ),
             None,
         )
-        if existing is not None and all(self.decision.winners.get(lamp) == existing.id for lamp in seen):
+        held = self.tables.lamps(hand_off.held) or ()
+        if existing is not None and all(
+            self.decision.winners.get(lamp) == existing.id for lamp in seen if lamp in held
+        ):
             return
         self.hass.async_create_task(self._hold_hand_off(hand_off, seen), "tyc_lightdesk hand_off", eager_start=False)
 
     async def _hold_hand_off(self, hand_off: HandOff, lamps: tuple[str, ...]) -> None:
         if self.tables.hand_offs.get(hand_off.room) != hand_off:
             return
-        lamps = tuple(lamp for lamp in lamps if lamp in self.tables.rooms.get(hand_off.room, ()))
+        lamps = tuple(lamp for lamp in lamps if lamp in (self.tables.lamps(hand_off.held) or ()))
         try:
             wish_id = await self.async_wish(
                 slot=hand_off.slot,
                 look=hand_off.look,
-                address=hand_off.room,
+                address=hand_off.held,
                 source=hand_off.source,
                 presence=hand_off.presence,
                 clear=hand_off.clear,
@@ -2511,31 +2624,63 @@ class Lightdesk:
         takes one, once the lamps' report confirms it."""
         LOGGER.info("Press of %s%s", row.name, ", asked from elsewhere" if asked else "")
         hold = row if row.presence is not None else None
+        if self._wanted(row) == STATE_OFF:
+            self._outdate(self.tables.lamps(row.lamps) or ())
         if asked or row.by == "engine":
             self._queue_command(action="recall", address=row.lamps, source=row.source, look=row.look, press=hold)
         elif hold is not None:
             self._await_report(row, sent=False)
 
+    def _wanted(self, row: Control) -> str:
+        """What the row's lamps report once it is carried out: a look that is not of values lights them."""
+        look = self.tables.looks[row.look]
+        return STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
+
     @callback
     def _await_report(self, row: Control, sent: bool) -> None:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
-        engine `sent` the row's recall, what they report now counts; where the control's bridge carries the press out,
-        only a report after the press does. A row's look that is not of values lights its lamps."""
+        engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
+        box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
+        only a report after the press does."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
             return
         lamps = self.tables.lamps(row.lamps)
-        look = self.tables.looks[row.look]
-        wanted = STATE_OFF if look.kind == "values" and not look.body["state"] else STATE_ON
+        wanted = self._wanted(row)
+        done: set[str] = set()
+        changed: set[str] = set()
+
+        @callback
+        def moved(event: Event[EventStateChangedData]) -> None:
+            """A lamp that turns to something else than the row's is not silent: someone wants it so. What a stream does
+            to its own lamp is nobody's wish."""
+            old, new = event.data["old_state"], event.data["new_state"]
+            if (
+                old is not None
+                and new is not None
+                and old.state in (STATE_ON, STATE_OFF)
+                and new.state in (STATE_ON, STATE_OFF)
+                and new.state != wanted
+                and not isinstance(self.winner(new.entity_id), Reservation)
+            ):
+                changed.add(new.entity_id)
+            report()
 
         @callback
         def report(*_: Any) -> None:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
-            if not states or any(state.state != wanted for state in states):
-                return
+            shown = {state.entity_id for state in states if state.state == wanted}
+            changed.difference_update(shown - done)  # it only reported a level on its way
+            changed.update(state.entity_id for state in states if state.entity_id in done - shown)
+            done.update(shown)
+            if states and len(shown) == len(states):
+                confirmed()
+
+        @callback
+        def confirmed() -> None:
             self._stop_waiting(row.name)
-            seen = tuple(state.entity_id for state in states)
+            seen = tuple(lamp for lamp in lamps if lamp in done and reachable(self.hass, lamp))
             now = self.hass.loop.time()
             if any(
                 (would := self.would.get(lamp)) and now - would[0] <= RECENT and would[1] == wanted for lamp in seen
@@ -2548,11 +2693,16 @@ class Lightdesk:
 
         @callback
         def expired(_now: datetime) -> None:
+            # A lamp that did it and changed again got something newer than the press. In shadow nothing was sent.
+            shaded = any(self.tables.room_of(lamp) in self.tables.shadow for lamp in lamps)
+            if sent and done and not changed and not shaded:
+                confirmed()
+                return
             self._stop_waiting(row.name)
             LOGGER.info("Press of %s not confirmed by its lamps within %g s: no hold", row.name, CONFIRM)
 
         self.waiting[row.name] = [
-            async_track_state_change_event(self.hass, lamps, report),
+            async_track_state_change_event(self.hass, lamps, moved),
             async_track_state_report_event(self.hass, lamps, report),
             async_call_later(self.hass, CONFIRM, expired),
         ]
@@ -2569,12 +2719,12 @@ class Lightdesk:
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
             return
-        lamps = tuple(lamp for lamp in lamps if lamp in (self.tables.lamps(row.lamps) or ()))
+        lamps = tuple(lamp for lamp in lamps if lamp in (self.tables.lamps(row.held) or ()))
         try:
             wish_id = await self.async_wish(
                 slot=row.slot,
                 look=row.look,
-                address=row.lamps,
+                address=row.held,
                 source=row.source,
                 presence=row.presence,
                 clear=row.clear,
@@ -2838,6 +2988,7 @@ class Lightdesk:
                 sent_calls=sent_calls,
                 off=off,
             )
+            stepped = lamps
             if command.action == "step" and (answer.answer == SHADOW or sent_calls):
                 stepped = (
                     lamps
@@ -2858,7 +3009,7 @@ class Lightdesk:
                     await self._save()
             LOGGER.info("%s %s (part for %s)", what, answer.answer, target)
             if answer.answer == SENT:
-                self._changed_outside(lamps)
+                self._changed_outside(stepped)
             return answer.answer in (SENT, SHADOW)
         return False
 

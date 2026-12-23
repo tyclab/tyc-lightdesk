@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.2.3`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+Release `0.3.0`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
 the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
 queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
@@ -28,6 +28,10 @@ repair issue under Settings > System > Repairs. Correct the tables and restart.
 
 After a change to the tables, an administrator calls the action `tyc_lightdesk.reload`: no restart is needed. The
 action takes no data.
+
+To update, copy the folder of the new release over the old one and restart Home Assistant. Update from `0.2.3` while no
+stream runs: a look that goes out whole with `again: false`, handed in beside a running stream, goes out once more when
+that stream ends, since `0.2.3` did not count it as sent for the stream's lamps.
 
 ## Tables
 
@@ -145,6 +149,18 @@ controls:
     hold:
       presence: binary_sensor.library_presence
       clear: {minutes: 10}
+  library_most:
+    event: event.library_remote
+    press: long_release
+    look: "off"
+    lamps: library
+    held: reading_lamp # the hold leaves the other lamps to the rules; without held it covers the row's lamps
+    source: library_remote
+    slot: hand
+    by: engine
+    hold:
+      presence: binary_sensor.library_presence
+      clear: {minutes: 10}
 ```
 
 An address is a room or a set, never a single lamp's entity: to address one lamp, name a set that holds it. Names
@@ -161,9 +177,9 @@ A look is one of four kinds:
 
 A room row names its `lamps`. It may name its light `states`, the first that holds first: a row holds where its
 `slot` holds one of the room's lamps and its `while` template renders true, and a row with neither always holds. Under
-`hand_off` (`slot`, `source`, `look`, `presence`, `clear`, where `look` is an off `values` look) it may name a fallback
-hold started when its lit lamps report turning off without an automation origin and more than 10 seconds after an
-engine, shadow or rule off call. Under `group` it may name the light entity that holds its lamps, a bridge's room or
+`hand_off` (`slot`, `source`, `look`, `presence`, `clear`, where `look` is an off `values` look, and optionally `lamps`
+and `held`) it may name a fallback hold started when its lit lamps report turning off from outside; see
+[Hands and holds](#hands-and-holds). Under `group` it may name the light entity that holds its lamps, a bridge's room or
 zone or a light group: a toggle or a step with an amount that reaches the whole room goes to it in one call; see
 [Commands](#commands). With `shadow: true` the room is decided and recorded and sent nothing; see [Shadow](#shadow).
 
@@ -173,7 +189,10 @@ its wish names. More fields, all optional:
 - `transition`: seconds, for a scene or values.
 - `split`: whether the look may be sent lamp by lamp. True for values, false for the others; never true for action
   calls. This version sends a scene or a preset whole even where its table says it may be split.
-- `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false.
+- `again`: whether the look may be sent again, for example to a lamp that comes back. True unless set false. A look
+  that goes out whole and may not go again is sent once for all its lamps, also those Home Assistant could not reach
+  and those of a stream it passed beside. Where it wins again without being sent, a level the engine still owes a lamp
+  (`keep_level`) goes out all the same.
 
 A source row names the `slots` the source may wish in and, optionally, under `regardless`, the commands of the
 source that act on a lamp whatever slot holds it (`step`, `toggle`, `recall`, `signal`), a stream's included; see
@@ -194,7 +213,7 @@ A control row names a press: the control's `event` entity and the kind of `press
 press causes, a `look` on `lamps`, with the `source` and `slot` of the hold it takes; who carries it out, the
 control's own `bridge` or the `engine`; whether a `card` asks the same press; and, under `hold`, the room's
 `presence` sensor and the time the room must read nobody, `clear`, before the hold ends. A row without `hold` takes
-none. See [Hands and holds](#hands-and-holds).
+none. The hold covers the row's `lamps`, or the part of them that `held` names. See [Hands and holds](#hands-and-holds).
 
 YAML reads `on`, `off`, `yes` and `no` as true or false: quote a name such as `"off"`.
 
@@ -209,6 +228,8 @@ and the last good tables stay. Among the checks:
 - a lamp is a `light` entity in one room; a set's lamps stand in rooms; no set has a room's name;
 - a room's group is a `light` entity, no lamp, and the group of one room only;
 - a room's light state stands once, its slot is a slot and its `while` a template;
+- a `hand_off`'s `lamps` are lamps of its room, and what it or a control row holds under `held` are lamps of its
+  `lamps`; a control row with `held` takes a hold, and its look can go to that part alone;
 - every slot stands once, and every slot a source names is a slot; a source's `regardless` names commands, its
   `over_stream` looks and its `beside` technologies by their names;
 - a look is exactly one kind, with that kind's fields; its `lamps` is a room or a set, not a lamp's entity; values
@@ -337,7 +358,8 @@ wait on its target, so that a press is not kept behind a run of sends to many la
   that `dynamic` boolean, and without a speed; any other scene (or a non-Hue scene) with `scene.turn_on`. A preset is
   selected by its option.
 - Each send's answer is read: a call that raises is refused, a call whose action answers with a `status` of 400 or
-  more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer. A lamp
+  more (such as `rest_command`) is refused, and a call that takes longer than 10 seconds has no answer and is
+  stopped. A look that calls a longer script starts it with `script.turn_on`, which answers at once. A lamp
   counts as shown only when its send was answered as sent, or its look may not go again and its last call got no answer. Otherwise
   no look counts as shown on it, and it gets the look at the engine's next decision, or by itself 5 seconds later.
   Repeated refusals back off, and after five retries (about 80 seconds) the look is not tried again until a lamp of its
@@ -351,7 +373,7 @@ wait on its target, so that a press is not kept behind a run of sends to many la
 - A lamp that Home Assistant cannot reach is not sent to, and no look is sent again for it meanwhile. When it comes
   back from unavailable, also by way of unknown, or when its uptime falls, it gets the look that wins on it then:
   alone where the look goes out lamp by lamp, and a look that goes out whole again whole. Not a look that may not be
-  sent again (sent whole, it went out once for all its lamps), and never a command. A lamp whose integration only
+  sent again, and never a command. A lamp whose integration only
   starts, its state restored from before, does not count as come back; a look that won on it meanwhile goes out. An
   uptime sensor that reads no number keeps its last reading, also over a reload.
 - A command is dropped where its look is gone, or where Home Assistant cannot reach its lamps or its scene or select.
@@ -371,10 +393,13 @@ for the lamps' report: when every lamp it can reach reports off for a look of va
 other look, the hold starts. Where the bridge carries the press out, only a report after the press counts, also one
 of what a lamp showed already: what the lamps showed before the press confirms nothing. Where the engine does, it waits
 until its recall ran on every target, and a recall that was dropped, expired or not sent everywhere takes no hold. A
-hold is a wish of the row's source in the row's slot, for the row's look on the row's lamps; the lamps that reported
-it count as showing it where the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm
-in time, such as a short press with which the bridge steps to its next scene, takes no hold. A reload that changes
-the row meanwhile ends the wait.
+lamp that stays silent then, such as one that follows another box's stream, does not undo the press: after the 5
+seconds the hold starts if at least one lamp shows what the row causes and nobody turned a lamp to something else
+since. In a room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait does not know a look's
+`transition`: keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's source in the row's
+slot, for the row's look on the row's lamps; the lamps that reported it count as showing it where the hold wins on
+them, so nothing is sent to them. A press that the lamps do not confirm in time, such as a short press with which the
+bridge steps to its next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no hold.
 
 A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
 that lights its lamps.
@@ -387,6 +412,42 @@ action: tyc_lightdesk.press
 data:
   control: stairs_off
 ```
+
+A hold may cover a part of the lamps: `held` names it, in a control row or in a room's `hand_off`. The press switches
+all of the row's `lamps`, and all of them confirm it; the hold is a wish on the lamps of `held` alone, so a rule may
+light the others again.
+
+A room's `hand_off` starts a hold where no control was pressed: an app or a voice assistant switched the lamps off. It
+starts when a lamp of its `lamps` (the room unless set) reports off and every one of them that Home Assistant can reach
+is off then, whatever the room's other lamps show. A hold of the row that stands on its lamps goes on, and none starts
+while a press that names one of its `lamps` waits for its report.
+
+```yaml
+rooms:
+  library:
+    lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    hand_off:
+      lamps: reading_corner # optional: the lamps whose off counts, here also while the ceiling is lit
+      held: reading_lamp # optional: the part of them that the hold covers
+      slot: hand
+      source: wall_dimmer
+      look: "off"
+      presence: binary_sensor.library_presence
+      clear: {minutes: 10}
+```
+
+No hand's off is one that an automation's context names, unless a person called it, nor one that comes within 10 seconds
+of an off call by the engine, by a rule or, in shadow, one the engine would have made. A `light.turn_off` that a look's
+script sends is the engine's own too, at once or minutes later, however the look starts the script; a person's own call
+of the same script stays a person's. The engine knows such an off where it names the lamps, a group or a bridge's room
+that holds them, their device or their area. It does not know `entity_id: all`, `label_id` or `floor_id`, nor a script
+that calls `light.toggle` or sets a brightness of 0: there the lamps' report may start a hold.
+
+For an off of the engine or of a look's script with a `transition`, the 10 seconds count from the end of the
+transition, or from the engine's next call that lights the lamp. Once one of the lamps whose off starts the hold comes
+on or gets brighter, or where the call is refused, they count from the call, as they always do for a rule's own off. So
+they do for an off that a script sends after 256 further calls of the engine: by then the engine no longer knows the
+script for its own.
 
 A hold's end is a time, stored with it. While the room's presence sensor reads someone, the hold has none; when it
 reads nobody, the end is `clear` from then; when it reads someone again, the end goes. Another reading, such as
@@ -432,10 +493,11 @@ data:
 - `armed: false`: the stream stopped. Each of its lamps gets the look that wins on it then, once, unless the look
   may not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the
   reservation kept gets that picture back instead, while the reservation's off went out to it and the wish that won
-  on it at the reserve wins again. Where that wish's look goes out whole to other lamps, the picture follows it; a
-  picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a refused
-  picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are stored
-  until then. `restore: false` declines them.
+  on it at the reserve wins again. It gets the picture back too where no wish won at the reserve, or that wish ended
+  meanwhile and its look may not go again, as long as nothing came for the lamp since: no wish, no command, no off at
+  a control, and it is still dark. Where that wish's look goes out whole to other lamps, the picture follows it; a picture the lamp refuses gives way to that
+  look. Where that look may not go again, or nothing wins, a refused picture is tried again as a look is, and an
+  unavailable lamp gets it when it comes back; the pictures are stored until then. `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.
 - No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
   for each wish which lamps wait for the stream and why.
@@ -443,7 +505,9 @@ data:
 
 A look that goes out whole waits while a stream holds one of its lamps. While a stream runs, its lamps of a
 technology its row names under `beside` (the integration that provides the lamp) do not hold such a look back: the
-device ignores the look there, so the look goes out to its other lamps. The same holds for a command's recall.
+device ignores the look there, so the look goes out to its other lamps. The same holds for a command's recall. When
+the stream stops, its lamps get such a look like any other, and the look goes out whole again; one that may not go
+again does not.
 
 ## What the engine says
 
@@ -454,16 +518,21 @@ Each room of the tables has three entities, made at setup and again at each relo
 - `sensor.<room>_light_holder`: the sources that win on the room's lamps, in the order of the lamps. Its attributes
   give per lamp the winning wish's or reservation's id, slot and source (plus a winning wish's look, stored `until`
   end, `presence` and `clear`); per wish that waits on a lamp of the room, its source, its look and per lamp why; the
-  looks that are gone; and whether the room is in shadow. Where they would grow past 8 KB, the recorder's limit being
-  16 KB, they say less: first the number of lamps a wish waits on, then the number of lamps per winning source, then
-  the number of waits and gone looks.
+  looks that are gone; whether the room is in shadow; under `sources`, per source that wins on a lamp of the room, the
+  number of its `lamps` and its `looks` (a stream has none); and under `holds` each hold on a lamp of the room, also
+  one that a higher slot keeps waiting, with its `source`, its `start` and its `end` (none while the room reads
+  someone). `sources` and `holds` are always whole. The rest says less only where it would pass what the recorder's
+  limit of 16 KB leaves beside them: first the number of lamps a wish waits on, then no `lamps`, then the number of
+  waits and gone looks. Only sources and holds that pass 16 KB by themselves, more than eighty of each at once in one
+  room, would keep the recorder from storing the attributes.
 - `sensor.<room>_light_sent`: the time of the last send to the room's lamps. Its attributes give per target (by the
   title of its integration entry, and its id where two share a title) the last send to the room's lamps: its time,
   its calls, its answer, why, and what it was for. Where they would grow past 8 KB, they keep the latest sends.
 
 The engine keeps a record of its own of the last 2000 sends, calls not sent in shadow, observed outside service calls
 targeting shadow rooms and deduplicated reports of lamps in shadow, with the count of evicted entries and active
-wishes; a send's entry gives each call's data and the look it was for.
+wishes; a send's entry gives each call's data and the look it was for, and a wish's entry when it `started`, by Home
+Assistant's clock. A wish keeps its start over a restart; a source's next wish in the slot has its own.
 The action `tyc_lightdesk.record` gives it (and clears it when `clear: true` is passed), and with a `room` that room's
 entries, its whole holder and its sent record:
 
