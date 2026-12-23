@@ -259,7 +259,8 @@ class Queue:
 
 @dataclass(frozen=True)
 class Failure:
-    """A look, a kept level or a kept picture that did not go out, and when it may be tried again."""
+    """A look, a kept level, a kept picture or a reservation's off that did not go out, and when it may be tried
+    again."""
 
     count: int
     until: float
@@ -1131,7 +1132,9 @@ class Lightdesk:
 
     @callback
     def _darken(self, reservation: Reservation, lamps: tuple[str, ...]) -> None:
-        """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off."""
+        """A stream's own lamps show the stream, nothing the engine sent; the lamps it darkens get an off. As for a
+        look: a lamp Home Assistant cannot reach is not due and gets the off when it comes back, and an off that did
+        not go out waits for its retry."""
         streamed = set(reservation.streamed(self.tables))
         due: dict[str, list[str]] = {}
         for lamp in lamps:
@@ -1139,9 +1142,15 @@ class Lightdesk:
                 self.shown.pop(lamp, None)
                 self.send_gen += 1
                 self.shown_gen[lamp] = self.send_gen
-            elif self.shown.get(lamp) != reservation.id and (reservation.id, lamp) not in self.queued:
+            elif (
+                self.shown.get(lamp) != reservation.id
+                and (reservation.id, lamp) not in self.queued
+                and reachable(self.hass, lamp)
+            ):
                 due.setdefault(target_of(self.hass, lamp), []).append(lamp)
         for target, group in due.items():
+            if self._in_backoff((reservation.id, target)):
+                continue
             self.queued.update((reservation.id, lamp) for lamp in group)
             self._put(target, DarkSend(reservation.id, tuple(group)))
 
@@ -1649,7 +1658,7 @@ class Lightdesk:
 
     async def _send_dark(self, target: str, item: DarkSend) -> None:
         """As for a look, the engine decides again once the off went out: the reservation may have ended while it was
-        on the way."""
+        on the way. An off that was refused or got no answer is tried again as a look is."""
         answer = None
         gen = 0
         try:
@@ -1662,8 +1671,14 @@ class Lightdesk:
                 answer = await self._send(target, calls, lamps, f"reservation {item.reservation}")
         finally:
             self.queued -= {(item.reservation, lamp) for lamp in item.lamps}
-        if answer is None or answer.answer not in (SENT, SHADOW):
+        if answer is None:
             return
+        key = (item.reservation, target)
+        if answer.answer not in (SENT, SHADOW):
+            if self._reservation(item.reservation) is not None:
+                self._note_failure(key, lamps, late=answer.answer == NO_ANSWER)
+            return
+        self._clear_failure(key)
         for lamp in lamps:
             if gen >= self.shown_gen.get(lamp, 0):
                 self.shown_gen[lamp] = gen
@@ -1870,6 +1885,8 @@ class Lightdesk:
         wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
         to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
+        for key in [key for key in self.failures if key[0] == reservation.id]:
+            self._clear_failure(key)
         # A bridge ends its stream by switching the lamps off itself, with no sender: not those a new arm drives on.
         self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in kept)
         self.decision = self._decision()

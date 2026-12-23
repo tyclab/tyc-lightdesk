@@ -503,3 +503,78 @@ class PictureFaultTests(Faults, StreamCase):
         self.calls.take()
         await self.answer("a2", armed=False)
         self.assertEqual(self.calls.take(), on(STAIRS, self.PICTURE))
+
+
+class DarkFaultTests(Faults, StreamCase):
+    """The off a reservation gives the lamps it darkens, where it does not go out: here the lit stairs."""
+
+    DARK = ("light", "turn_off", {"entity_id": STAIRS})
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+
+    def stairs(self) -> list[str]:
+        return [self.hass.states.get(lamp).state for lamp in STAIRS]
+
+    async def test_a_refused_off_goes_again_by_itself(self) -> None:
+        """Nothing else is decided meanwhile: the off is tried again as a look is, and the stairs go dark."""
+        self.short(engine_module, RETRY_BASE=0.05)
+        self.calls.refuse("light", "turn_off")
+        await self.reserve(darken="stairs")
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["on", "on"]))
+        await self.pause(0.2)
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["off", "off"]))
+        self.assertEqual(self.desk.failures, {})
+
+    async def test_an_off_without_an_answer_goes_again_by_itself(self) -> None:
+        self.short(engine_module, RETRY_BASE=0.05)
+        self.short(send_module, LIMIT=0.02)
+        self.calls.slow[STAIRS[0]] = 0.1
+        await self.reserve(darken="stairs")
+        self.calls.slow.clear()
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["on", "on"]))
+        await self.pause(0.2)
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["off", "off"]))
+
+    async def test_an_off_that_is_always_refused(self) -> None:
+        """After its tries no decision sends the off again, until a lamp of its target comes back."""
+        self.short(engine_module, RETRY_BASE=0.01, RETRY_CAP=0.02)
+        self.calls.refuse("light", "turn_off", 99)
+        await self.reserve(darken="stairs")
+        await self.pause(0.6)
+        self.assertEqual(self.calls.take(), [self.DARK] * (engine_module.RETRIES + 1))
+        await self.wish(slot="rule", look="atelier_tide", address="board", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+        self.calls.refuse("light", "turn_off", 0)
+        self.hass.states.async_set(STAIRS[0], STATE_UNAVAILABLE)
+        await self.settle()
+        self.hass.states.async_set(STAIRS[0], "on", {"brightness": 60})
+        await self.settle()
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["off", "off"]))
+
+    async def test_a_stream_that_ends_before_its_offs_retry(self) -> None:
+        self.short(engine_module, RETRY_BASE=0.05)
+        self.calls.refuse("light", "turn_off")
+        await self.reserve(darken="stairs")
+        await self.answer(armed=False)
+        await self.pause(0.2)
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["on", "on"]))
+        self.assertEqual((self.desk.failures, self.desk.retry_timers), ({}, {}))
+
+    async def test_darkened_lamps_that_are_away(self) -> None:
+        """No off waits in a queue for lamps Home Assistant cannot reach; when they come back, they get it."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, STATE_UNAVAILABLE)
+        await self.settle()
+        handed = self.desk.handed
+        await self.reserve(darken="stairs")
+        await self.wish(slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        self.assertEqual((self.desk.handed, self.calls.take()), (handed, []))
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", {"brightness": 60})
+        await self.settle()
+        self.assertEqual(self.calls.take(), [("light", "turn_off", {"entity_id": [lamp]}) for lamp in STAIRS])
+        self.assertEqual(self.stairs(), ["off", "off"])
