@@ -23,7 +23,8 @@ A hand is a row of the control table, or a room's `hand_off` fallback for lit la
 is a new event of the row's control and kind; when the row's lamps report what the row causes, the press takes a hold:
 a wish of the row's source with an end that is stored, none while the row's room reads someone and the row's time
 after it read nobody. Where the control's bridge carries the press out, only a report after the press counts; where
-the engine does, its recall must have been sent to every target. A hold may cover a part of the lamps that confirm it.
+the engine does, its recall must have been sent to every target on which Home Assistant can reach a lamp of it. A
+hold may cover a part of the lamps that confirm it.
 An off the engine sent is no hand's, nor is one that a script it called sends later: such a call has no user.
 
 A room in shadow is decided as usual, and nothing is sent to its lamps: each call that would go to them is recorded
@@ -240,6 +241,9 @@ class Press:
     row: Control
     left: int
     sent: bool = True
+    """Whether no part of its recall failed so far."""
+    reached: bool = False
+    """Whether a part of its recall went out at all."""
 
 
 Item = LookSend | LevelSend | DarkSend | PictureSend | Part
@@ -2868,29 +2872,34 @@ class Lightdesk:
 
     async def _run(self, target: str, part: Part) -> None:
         """A command's part leaves its queue: sent once if the command still applies, otherwise dropped, or expired
-        past its limit. A press's recall that was sent in every part lets its hold wait for the lamps' report."""
-        sent = False
+        past its limit. A press's recall that was sent in every part lets its hold wait for the lamps' report; a part
+        none of whose lamps Home Assistant can reach is left out, as long as another part was sent."""
+        sent: bool | None = False
         try:
             sent = await self._run_part(target, part)
         finally:
             self._ran(part.command.id, sent)
 
     @callback
-    def _ran(self, command_id: str, sent: bool) -> None:
+    def _ran(self, command_id: str, sent: bool | None) -> None:
+        """`sent` None: Home Assistant can reach none of the part's lamps, which cannot confirm the press either."""
         if (press := self.presses.get(command_id)) is None:
             return
         press.left -= 1
-        press.sent = press.sent and sent
+        if sent is not None:
+            press.sent = press.sent and sent
+            press.reached = press.reached or sent
         if press.left:
             return
         del self.presses[command_id]
-        if press.sent:
+        if press.sent and press.reached:
             self._await_report(press.row, sent=True)
         else:
             LOGGER.info("Press of %s takes no hold: its recall was not sent", press.row.name)
 
-    async def _run_part(self, target: str, part: Part) -> bool:
-        """Answers whether the part was sent, or recorded where its lamps are in shadow."""
+    async def _run_part(self, target: str, part: Part) -> bool | None:
+        """Answers whether the part was sent, or recorded where its lamps are in shadow; None where it was dropped
+        only because Home Assistant can reach none of its lamps."""
         command = part.command
         what = f"Command {command.id} ({command.action} for {command.address} from {command.source})"
         if self.hass.loop.time() > command.deadline:
@@ -2925,18 +2934,20 @@ class Lightdesk:
         if not why and not lamps:
             why = "a higher slot holds its lamps"
         look = self.tables.looks.get(command.look) if command.action == "recall" else None
+        away = False
         if not why:
             # As for a wish: a look that is gone, or that Home Assistant cannot reach, is not sent.
             lamps = tuple(lamp for lamp in lamps if reachable(self.hass, lamp))
             if not lamps:
                 why = "Home Assistant cannot reach its lamps"
+                away = True
             elif look and (reason := gone(self.hass, look)):
                 why = f"look {look.name} is gone: {reason}"
             elif look and (unreachable := next((e for e in look_entities(look) if not reachable(self.hass, e)), None)):
                 why = f"Home Assistant cannot reach {unreachable}"
         if why:
             LOGGER.info("%s dropped: %s (part for %s)", what, why, target)
-            return False
+            return None if away else False
         if command.action == "signal":
             LOGGER.info("%s %s (part for %s)", what, await self._signal(target, command, lamps), target)
             return False

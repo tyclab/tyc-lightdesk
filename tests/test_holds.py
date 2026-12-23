@@ -465,6 +465,78 @@ class PressTests(HoldCase):
         self.assertEqual(self.desk.winner("light.library_reading").source, "dusk_rule")
 
 
+class TwoTargetsCase(HoldCase):
+    """One row switches the lamps of two targets off: the library's on its bridge, the stairs' on their network."""
+
+    BOTH = [*LIBRARY, *STAIRS]
+    TAP = "event.library_tap"
+    BY = "engine"
+    ROW = (
+        "sets:\n  both: [{lamps}]\n"
+        "controls:\n  both_off:\n    event: event.library_tap\n    press: short_release\n    look: 'off'\n"
+        "    lamps: both\n    source: library_remote\n    slot: hand\n    by: {by}\n"
+        "    card: true\n    hold: {{presence: binary_sensor.library_presence, clear: 60}}\n"
+    )
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.hass.states.async_set("binary_sensor.library_presence", "on")
+        await self.add_targets()
+        more = self.config_dir / "lightdesk" / "more.yaml"
+        more.write_text(self.ROW.format(lamps=", ".join(self.BOTH), by=self.BY), encoding="utf-8")
+        await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        self.hass.states.async_set(self.TAP, BEFORE, {"event_type": "short_release"})
+        await self.settle()
+        await asyncio.sleep(0.002)
+        self.bridge_sets(self.BOTH, "on", brightness=180)
+        await self.settle()
+
+    def holds(self) -> list[tuple[str, str]]:
+        return [(wish.source, wish.address) for wish in self.desk.wishes.values() if wish.presence is not None]
+
+
+class TargetAwayTests(TwoTargetsCase):
+    """A target none of whose lamps Home Assistant can reach gets no part of a press's recall, and its lamps could not
+    confirm the press either: it does not cost the press its hold."""
+
+    async def card(self, away: list[str]) -> str:
+        """A card asks the row's press while the `away` lamps are unavailable. Answers the engine's last word on it."""
+        self.bridge_sets(away, STATE_UNAVAILABLE)
+        await self.settle()
+        with self.assertLogs("custom_components.tyc_lightdesk", "INFO") as logs:
+            await self.call("press", control="both_off")
+            await self.settle()
+        return next(line for line in reversed(logs.output) if "Press of both_off" in line)
+
+    async def test_a_target_that_is_away_as_a_whole(self) -> None:
+        """The library goes off and the hold starts, over the stairs too: when they come back lit, they get its off,
+        and a rule's look lights nothing."""
+        self.assertIn("confirmed by its lamps: hold", await self.card(away=STAIRS))
+        self.assertEqual(self.calls.take(), off(LIBRARY))
+        self.assertEqual(self.holds(), [("library_remote", "both")])
+        self.bridge_sets(STAIRS, "on", brightness=60)
+        await self.settle()
+        self.assertEqual(self.calls.take(), off(STAIRS))
+        await self.wish(slot="rule", look="warm_low", address="library", source="dusk_rule")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_lamp_of_each_target_away(self) -> None:
+        self.assertIn("confirmed by its lamps: hold", await self.card(away=[LIBRARY[2], STAIRS[1]]))
+        self.assertEqual(self.holds(), [("library_remote", "both")])
+
+    async def test_both_targets_away(self) -> None:
+        """No part of the recall went out: no hold."""
+        self.assertIn("takes no hold: its recall was not sent", await self.card(away=self.BOTH))
+        self.assertEqual((self.holds(), self.calls.take()), ([], []))
+
+    async def test_a_target_away_and_the_other_refuses(self) -> None:
+        """The stairs are away and the library's bridge refuses the off: a refusal still costs the hold."""
+        self.calls.refuse("light", "turn_off", times=3)
+        self.assertIn("takes no hold: its recall was not sent", await self.card(away=STAIRS))
+        self.assertEqual(self.holds(), [])
+        self.assertEqual([self.hass.states.get(lamp).state for lamp in LIBRARY], ["on"] * 3)
+
+
 class EndTests(HoldCase):
     """The hold's end is stored; across a start a passed end is over, an end to come is kept, and a hold without an
     end lasts until its room was clear for its time. The rule's wish of a walk lasts while the stairs read someone."""
