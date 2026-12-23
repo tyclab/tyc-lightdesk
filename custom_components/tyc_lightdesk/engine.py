@@ -2662,7 +2662,7 @@ class Lightdesk:
         """Take the row's hold once each of its lamps Home Assistant can reach reports what the row causes. Where the
         engine `sent` the row's recall, what they report now counts, and a lamp that stays silent, such as one another
         box streams to, only delays the hold until the wait is over; where the control's bridge carries the press out,
-        only a report after the press does."""
+        only a report after the press does, and only a stream's own lamp may stay silent."""
         self._stop_waiting(row.name)
         if self.tables.controls.get(row.name) != row:
             LOGGER.info("Press of %s takes no hold: a reload changed its row", row.name)
@@ -2693,7 +2693,11 @@ class Lightdesk:
             states = [state for lamp in lamps if reachable(self.hass, lamp) and (state := self.hass.states.get(lamp))]
             shown = {state.entity_id for state in states if state.state == wanted}
             changed.difference_update(shown - done)  # it only reported a level on its way
-            changed.update(state.entity_id for state in states if state.entity_id in done - shown)
+            changed.update(
+                state.entity_id
+                for state in states
+                if state.entity_id in done - shown and not isinstance(self.winner(state.entity_id), Reservation)
+            )
             done.update(shown)
             if states and len(shown) == len(states):
                 confirmed()
@@ -2716,7 +2720,13 @@ class Lightdesk:
         def expired(_now: datetime) -> None:
             # A lamp that did it and changed again got something newer than the press. In shadow nothing was sent.
             shaded = any(self.tables.room_of(lamp) in self.tables.shadow for lamp in lamps)
-            if sent and done and not changed and not shaded:
+            # A press its bridge carried out: only a stream's own lamp may stay silent.
+            streams = all(
+                isinstance(self.winner(lamp), Reservation)
+                for lamp in lamps
+                if reachable(self.hass, lamp) and self.hass.states.get(lamp).state != wanted
+            )
+            if (sent or streams) and done and not changed and not shaded:
                 confirmed()
                 return
             self._stop_waiting(row.name)

@@ -279,6 +279,18 @@ class PressTests(HoldCase):
         await self.settle()
         self.assertEqual(self.sources(), {"library_remote"})
 
+    async def test_a_press_the_engine_carries_out_and_a_stream_lights_its_lamp_again(self) -> None:
+        """The shelf reports the off, and its stream lights it again: nobody's wish. The hold starts when the wait for
+        the silent reading lamp is over."""
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=True)
+        await self.off_by_the_remote(silent=["light.library_reading"])
+        self.assertEqual(self.hass.states.get("light.library_shelf").state, "off")
+        self.bridge_sets(["light.library_shelf"], "on", brightness=250)
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.sources(), {"library_remote"})
+
     async def test_a_press_in_a_room_in_shadow(self) -> None:
         """Nothing goes out in shadow: a ceiling that was dark before the press confirms nothing."""
         for lamp in LIBRARY:
@@ -471,10 +483,11 @@ class TwoTargetsCase(HoldCase):
     BOTH = [*LIBRARY, *STAIRS]
     TAP = "event.library_tap"
     BY = "engine"
+    SOURCE = "library_remote"
     ROW = (
         "sets:\n  both: [{lamps}]\n"
         "controls:\n  both_off:\n    event: event.library_tap\n    press: short_release\n    look: 'off'\n"
-        "    lamps: both\n    source: library_remote\n    slot: hand\n    by: {by}\n"
+        "    lamps: both\n    source: {source}\n    slot: hand\n    by: {by}\n"
         "    card: true\n    hold: {{presence: binary_sensor.library_presence, clear: 60}}\n"
     )
 
@@ -483,7 +496,8 @@ class TwoTargetsCase(HoldCase):
         self.hass.states.async_set("binary_sensor.library_presence", "on")
         await self.add_targets()
         more = self.config_dir / "lightdesk" / "more.yaml"
-        more.write_text(self.ROW.format(lamps=", ".join(self.BOTH), by=self.BY), encoding="utf-8")
+        row = self.ROW.format(lamps=", ".join(self.BOTH), by=self.BY, source=self.SOURCE)
+        more.write_text(row, encoding="utf-8")
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
         self.hass.states.async_set(self.TAP, BEFORE, {"event_type": "short_release"})
         await self.settle()
@@ -535,6 +549,53 @@ class TargetAwayTests(TwoTargetsCase):
         self.assertIn("takes no hold: its recall was not sent", await self.card(away=STAIRS))
         self.assertEqual(self.holds(), [])
         self.assertEqual([self.hass.states.get(lamp).state for lamp in LIBRARY], ["on"] * 3)
+
+
+class WallBesideStreamTests(TwoTargetsCase):
+    """The row's control acts through its own bridge, while a show streams to the shelf. The row's source may not write
+    over a stream. A stream's lamp goes on reporting what its stream shows, whatever the wall switched off."""
+
+    BY = "bridge"
+    SOURCE = "wall_dimmer"
+    SHELF, CEILING = "light.library_shelf", "light.library_ceiling"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area")
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=True)
+        await self.settle()
+
+    async def wall(self, silent: list[str]) -> None:
+        """A press at the wall: its bridge switches the lamps off, and the `silent` ones go on reporting on."""
+        self.press(self.TAP, "short_release")
+        self.bridge_sets([lamp for lamp in self.BOTH if lamp not in silent], "off")
+        await self.settle()
+        self.assertEqual(self.holds(), [])
+        await asyncio.sleep(0.4)
+        await self.settle()
+
+    async def test_the_streams_lamp_stays_lit(self) -> None:
+        """What a stream does to its own lamp is nobody's wish: the shelf only delays the hold until the wait is over.
+        The hold leaves the shelf to its stream."""
+        await self.wall(silent=[self.SHELF])
+        self.assertEqual(self.holds(), [("wall_dimmer", "both")])
+        self.assertEqual(self.desk.winner(self.SHELF).source, "show_player")
+        self.assertEqual(self.desk.winner(self.CEILING).source, "wall_dimmer")
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_lamp_that_is_no_streams_stays_lit(self) -> None:
+        """The ceiling is no stream's: its silence costs the press its hold, beside a show too."""
+        await self.wall(silent=[self.SHELF, self.CEILING])
+        self.assertEqual((self.holds(), self.calls.take()), ([], []))
+
+    async def test_no_lamp_reports_the_press(self) -> None:
+        """Only the stream's lamp is lit, and nothing reports after the press: no report confirms it."""
+        self.bridge_sets([lamp for lamp in self.BOTH if lamp != self.SHELF], "off")
+        await self.settle()
+        self.press(self.TAP, "short_release")
+        await asyncio.sleep(0.4)
+        await self.settle()
+        self.assertEqual(self.holds(), [])
 
 
 class EndTests(HoldCase):
