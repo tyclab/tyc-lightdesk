@@ -43,7 +43,7 @@ import json
 import logging
 import math
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -1777,7 +1777,7 @@ class Lightdesk:
             f", darkening {darken}" if darken else "",
         )
         if old is not None:
-            self._let_go(old, restore=True)
+            self._let_go(old, restore=True, kept=self.tables.lamps(address) or ())
         else:
             self._decide()
         await self._save()
@@ -1824,6 +1824,8 @@ class Lightdesk:
             return {"result": UNKNOWN}
         if armed:
             reservation.answer = ARMED
+            driven = self.tables.lamps(reservation.address) or ()
+            self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in driven)
             reservation.previous = ()
             self._decide()
             await self._save()
@@ -1850,16 +1852,21 @@ class Lightdesk:
             self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
     @callback
-    def _let_go(self, reservation: Reservation, restore: bool) -> None:
+    def _stream_ended(self, lamps: Iterable[str]) -> None:
+        now = self.hass.loop.time()
+        for lamp in lamps:
+            self.let_go[lamp] = now
+
+    @callback
+    def _let_go(self, reservation: Reservation, restore: bool, kept: tuple[str, ...] = ()) -> None:
         """A reservation that ended: each of its lamps gets the look that wins on it now, once. Where it kept the
         picture of a lamp it darkened and the release asks for it, that lamp gets its picture back instead, while the
         lamp is still dark by it and the wish that won on it at the reserve wins again. It gets it too where nothing
         wins and nothing came for the lamp since, if no wish won at the reserve or that wish ended and its look was not
         to be sent again. Where that wish's look goes out whole to other lamps of it, the picture follows that look."""
         self.queued = {(holder, lamp) for holder, lamp in self.queued if holder != reservation.id}
-        now = self.hass.loop.time()
-        for lamp in reservation.streamed(self.tables):
-            self.let_go[lamp] = now  # a bridge ends its stream by switching the lamps off itself, with no sender
+        # A bridge ends its stream by switching the lamps off itself, with no sender: not those a new arm drives on.
+        self._stream_ended(lamp for lamp in reservation.streamed(self.tables) if lamp not in kept)
         self.decision = self._decision()
         darkened = set(reservation.darkened(self.tables))
         reservation.picture = {lamp: kept for lamp, kept in reservation.picture.items() if lamp in darkened}

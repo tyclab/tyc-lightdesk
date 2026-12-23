@@ -707,8 +707,9 @@ Met by: a person at home; whoever writes a home's tables.
 
 - **WHEN** the atelier carries a `hand_off` row, a show over its board stops, and the board's bridge switches the board
   off right after it, with no sender
-- **THEN** no hold starts; an app's off of the bench, which the show did not drive, starts one, and so does an off of
-  the board later than 10 seconds after the show's end
+- **THEN** no hold starts, nor where the show moved to another lamp under a new arm; an app's off of the bench, which
+  the show did not drive, starts one, and so does an off of the board later than 10 seconds after the show's end, or
+  under a new arm that drives the board on
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: Looks are sent as the tables write them

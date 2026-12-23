@@ -6,7 +6,9 @@
       lamp; verify: `tests/test_holds.py` `HandOffStreamTests`, the bridge's own off of the board after its show.
 - [x] 1.2 A lamp the stream did not drive, and an off later than 10 seconds, start the hold; verify: the two other
       tests of `HandOffStreamTests`.
-- [x] 1.3 The README says it.
+- [x] 1.3 A new arm that leaves a lamp ends that lamp's stream, at the arm and at the answer that it runs; one over
+      the same lamps ends none; verify: the two tests of a new arm in `HandOffStreamTests`.
+- [x] 1.4 The README says it.
 
 ## 2. Release
 
