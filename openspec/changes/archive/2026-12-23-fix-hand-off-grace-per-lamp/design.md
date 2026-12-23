@@ -36,6 +36,11 @@ had reported (`3f88656`), and kept that walk when it was handed the lamp (`d334a
   was named. Before, the named lamp covered it. The README already says which offs the engine does not know.
 - One app's off of several lamps, while the engine's off of one of them is on its way: the order of the reports
   decides. Where the engine's lamp reports last, no hold starts, as before.
+- A fade to off of a row's lamps, during which the engine lights one of them brighter and fades it off again: a lamp
+  that gets brighter ends the fade's stamp of every lamp of the row, so another lamp's report at its fade's end has
+  only its old call stamp and now starts a hold. Before, the first lamp's newer stamp covered it. Shown by a probe of
+  the review on 2026-12-23. To end the stamp for the brighter lamp alone would break the scenario "A person lights
+  the stairs during the fade"; it is left as it is.
 
 ## Recorded, not changed
 
