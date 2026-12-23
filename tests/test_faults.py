@@ -595,6 +595,19 @@ class DarkFaultTests(Faults, StreamCase):
         self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["on", "on"]))
         self.assertEqual((self.desk.failures, self.desk.retry_timers), ({}, {}))
 
+    async def test_an_off_that_fails_after_its_stream_ended(self) -> None:
+        """The stream ends while its off is on the way, and the off is refused then: nothing is left to try again."""
+        self.short(engine_module, RETRY_BASE=0.05)
+        entered, release = self.calls.hold("light", "turn_off")
+        self.calls.refuse("light", "turn_off")
+        await self.call("reserve", source="show_player", session="s1", arm="a1", address="show_area", darken="stairs")
+        await entered.wait()
+        await self.call("released", source="show_player", session="s1", arm="a1", armed=False)
+        release.set()
+        await self.pause(0.2)
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["on", "on"]))
+        self.assertEqual((self.desk.failures, self.desk.retry_timers), ({}, {}))
+
     async def test_darkened_lamps_that_are_away(self) -> None:
         """No off waits in a queue for lamps Home Assistant cannot reach; when they come back, they get it."""
         for lamp in STAIRS:
