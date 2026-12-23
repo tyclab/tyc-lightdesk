@@ -716,6 +716,110 @@ class HandOffFallbackTests(HandOffCase):
         self.assertIsNotNone(self.hold())
 
 
+class HandOffLampTests(HandOffCase):
+    """An off of the engine or of a rule counts for the lamp it switches, not for its room: here the stairs' upper
+    lamp, which a set names alone. Whether a hold starts is read from the lamp that reports off last. The lamps report
+    without a call's context, as a bridge's do, and each off follows the other at once, well inside the 10 seconds."""
+
+    UPPER, LOWER = STAIRS
+
+    async def lit(self, *, shadow: bool = False) -> None:
+        more = self.config_dir / "lightdesk" / "more.yaml"
+        more.write_text("sets:\n  stairs_top: [light.stairs_upper]\n", encoding="utf-8")
+        await self.enable_hand_off(shadow=shadow)
+        self.bridge_sets(STAIRS, "on", brightness=60)
+        await self.settle()
+
+    async def report_off(self, *lamps: str) -> None:
+        """An app switches these lamps off, in this order; in shadow it may be the home's old rule."""
+        self.bridge_sets(list(lamps), "off")
+        await self.settle()
+
+    async def own_off(self, by: str) -> None:
+        """The upper lamp goes off by the engine, for a rule's wish, or by a rule's own call."""
+        if by == "engine":
+            await self.wish(slot="rule", look="off", address="stairs_top", source="dusk_rule")
+        else:
+            rule = Context(parent_id="path_rule")
+            await self.hass.services.async_call(
+                "light", "turn_off", {"entity_id": self.UPPER}, blocking=True, context=rule
+            )
+            await self.settle()
+        self.assertEqual(self.hass.states.get(self.UPPER).state, "off")
+
+    async def own_off_then_an_apps(self, by: str) -> None:
+        """The stairs go dark by the app's off of the lower lamp: a hand's."""
+        await self.lit()
+        await self.own_off(by)
+        self.assertIsNone(self.hold())
+        await self.report_off(self.LOWER)
+        self.assertIsNotNone(self.hold())
+
+    async def an_apps_off_then_own(self, by: str) -> None:
+        """The stairs go dark by the engine's or the rule's off of their last lit lamp: nobody's hand."""
+        await self.lit()
+        await self.report_off(self.LOWER)
+        await self.own_off(by)
+        self.assertIsNone(self.hold())
+
+    async def test_the_engines_off_of_one_lamp_before_an_apps_off_of_the_other(self) -> None:
+        await self.own_off_then_an_apps("engine")
+
+    async def test_a_rules_off_of_one_lamp_before_an_apps_off_of_the_other(self) -> None:
+        await self.own_off_then_an_apps("rule")
+
+    async def test_an_apps_off_of_one_lamp_before_the_engines_off_of_the_other(self) -> None:
+        await self.an_apps_off_then_own("engine")
+
+    async def test_an_apps_off_of_one_lamp_before_a_rules_off_of_the_other(self) -> None:
+        await self.an_apps_off_then_own("rule")
+
+    async def off_waits(self) -> asyncio.Event:
+        """A rule's off of the upper lamp waits in the queue, behind a look whose call the lamp does not answer yet."""
+        await self.lit()
+        entered, go = self.calls.hold("light", "turn_on", self.UPPER)
+        await self.call("wish", slot="rule", look="warm_low", address="stairs_top", source="stairs_motion")
+        async with asyncio.timeout(2):
+            await entered.wait()
+        await self.call("wish", slot="rule", look="off", address="stairs_top", source="dusk_rule")
+        self.assertEqual([action for _, action, _ in self.calls.made], ["turn_on"])
+        return go
+
+    async def test_an_off_that_waits_for_one_lamp_while_an_app_switches_both_off(self) -> None:
+        """The lower lamp, for which no off waits, reports last: a hand's."""
+        go = await self.off_waits()
+        self.bridge_sets([self.UPPER, self.LOWER], "off")
+        go.set()
+        await self.settle()
+        self.assertIsNotNone(self.hold())
+
+    async def test_an_off_that_waits_for_the_lamp_that_goes_off_last(self) -> None:
+        """The upper lamp, for which the engine's off waits, reports last: nobody's hand."""
+        go = await self.off_waits()
+        self.bridge_sets([self.LOWER, self.UPPER], "off")
+        go.set()
+        await self.settle()
+        self.assertIsNone(self.hold())
+
+    async def test_an_off_the_engine_would_send_in_shadow_before_an_apps_off_of_the_other_lamp(self) -> None:
+        """The home's old rule switches the upper lamp off, as the engine would have: the app's off of the lower lamp
+        is a hand's."""
+        await self.lit(shadow=True)
+        await self.wish(slot="rule", look="off", address="stairs_top", source="dusk_rule")
+        await self.report_off(self.UPPER)
+        self.assertIsNone(self.hold())
+        await self.report_off(self.LOWER)
+        self.assertIsNotNone(self.hold())
+
+    async def test_an_apps_off_of_one_lamp_before_an_off_the_engine_would_send_in_shadow(self) -> None:
+        """The home's old rule switches the last lit lamp off, as the engine would have: nobody's hand."""
+        await self.lit(shadow=True)
+        await self.report_off(self.LOWER)
+        await self.wish(slot="rule", look="off", address="stairs_top", source="dusk_rule")
+        await self.report_off(self.UPPER)
+        self.assertIsNone(self.hold())
+
+
 class PartCase(HoldCase):
     """The library, whose corner (the reading lamp and the shelf) a person switches off while its ceiling stays lit."""
 
