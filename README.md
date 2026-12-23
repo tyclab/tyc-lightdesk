@@ -508,8 +508,9 @@ data:
   not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the reservation kept
   gets that picture back instead, while the reservation's off went out to it and the wish that won on it at the reserve
   wins again. It gets the picture back too where no wish won at the reserve, or that wish ended meanwhile and its look
-  may not go again, as long as nothing came for the lamp since: no wish, no command, no off at a control, nobody lit it
-  from outside, and it is still dark. Another stream's reservation that held the lamp at the reserve is no wish: the
+  may not go again, as long as nothing came for the lamp since: no wish, no command, no off at a control, and it is
+  still dark. A change of the lamp from an app is none of these: a darkened lamp that someone lit and switched off
+  again meanwhile gets its picture back. Another stream's reservation that held the lamp at the reserve is no wish: the
   picture comes back where that stream has let go by then. Where it still holds the lamp then, the picture is dropped,
   and does not come back when it lets go later. Where that wish's look goes out whole to other lamps, the picture
   follows it; a picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a

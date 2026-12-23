@@ -549,13 +549,6 @@ Met by: a person at home.
   streams to them, they get nothing, also not when that player lets go later
 - Proof: `tests/test_streams.py`.
 
-#### Scenario: Someone lights a darkened lamp meanwhile
-
-- **WHEN** a show darkens the lit stairs with their picture kept, an app lights the upper lamp and switches it off
-  again, the show's own shelf reports on and off, and the show ends
-- **THEN** the upper lamp gets nothing and stays as it was left, and the lower lamp gets its picture
-- Proof: `tests/test_streams.py`.
-
 ### Requirement: A hand is a row of the control table
 
 Each control SHALL have rows in the home's tables: the control and the kind of press, what it causes, on which
@@ -763,8 +756,7 @@ Met by: a person at home; whoever writes a home's tables.
 - **WHEN** the library carries a `hand_off` row, a show over the shelf, which stays dark, darkens the reading lamp with
   its picture kept, and an app or a person in Home Assistant switches the lit ceiling off
 - **THEN** no hold starts, and the show's end gives the reading lamp what it showed before; an app's off of the lit
-  lamps after the show starts the hold; where an app lit the reading lamp during the show and switched it off with the
-  ceiling, no hold starts either, and the show's end leaves the reading lamp dark
+  lamps after the show starts the hold
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: Looks are sent as the tables write them

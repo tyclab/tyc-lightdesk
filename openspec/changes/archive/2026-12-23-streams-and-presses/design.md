@@ -104,19 +104,6 @@ the same in both releases.
   owed, was queued again, without end: 989 failed sends in 0.3 seconds in the review's probe. The engine's own writes
   always set the state, so this needs a damaged or hand-edited store.
 
-### 7. A darkened lamp that someone lit is theirs
-
-- **Choice:** a lamp a reservation darkens that reports on from outside, with no call of the engine on its way, has
-  its kept picture marked as a wish, a command or an off at a control marks it: the picture no longer comes back where
-  nothing wins on the lamp at the release.
-- **Why:** decision 1 took a hold away. A person who lit a darkened lamp and then switched it and the last lit lamp
-  off got no hold, and the show's end lit that lamp again from its picture, over their off. On `0.3.2` the hold kept it
-  dark.
-- **What cannot mark it:** the stream's own lamps are no darkened lamps, so what their bridge reports at the stream's
-  start or end marks nothing. A call of the engine that is on its way, a signal's blinking and a boot level do not
-  count as from outside.
-- **A darkened lamp nobody touched** gets its picture as before.
-
 ## Risks
 
 - A person who switches every lit lamp off in an app during a show that darkens lamps of the row gets no hold: a rule
@@ -135,11 +122,10 @@ the same in both releases.
   end, nothing sends the off again.
 - A press at the wall beside a stream whose player has not answered yet, or whose answer is unknown, takes no hold, as
   on `0.3.2`.
-- Where the wish that won on a darkened lamp at the reserve wins again at the release, the lamp gets its picture back
-  though someone lit it and switched it off meanwhile, as after a command. Without a hold nothing keeps a lamp dark
-  under a wish that wins.
-- A darkened lamp that reports on late, from a call made before the reserve, reads as lit by someone: where nothing
-  wins at the release it stays dark.
+- A person who lights a lamp a reservation darkens and then switches the room off gets no hold while the reservation
+  darkens a lamp of the row, and the show's end lights that lamp again, from its kept picture or by the wish that
+  wins. `0.3.2` held the room in that case. Closing it needs a rule for whose the lamp is after a hand lit it during a
+  show, which is not decided.
 
 ## Recorded, not changed
 

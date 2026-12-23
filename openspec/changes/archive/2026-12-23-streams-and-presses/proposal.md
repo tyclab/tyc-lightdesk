@@ -19,7 +19,7 @@ Each was read against the code and run as a probe before it was built.
 ## What Changes
 
 - A `hand_off` hold does not start while a reservation darkens a lamp of the row, for an off by a person in Home
-  Assistant too. A darkened lamp that someone lit meanwhile gets no kept picture back.
+  Assistant too.
 - A kept picture of a lamp that another stream held at the reserve comes back once nothing wins on the lamp.
 - A part of a press's recall that reaches no lamp, because Home Assistant can reach none of its lamps, does not cost
   the press its hold.

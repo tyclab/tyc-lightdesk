@@ -8,10 +8,6 @@
       darkens nothing stays a hand's; verify: `HandOffDarkenedTests`, the same off after the show, and
       `HandOffStreamTests`, a new arm over the same board.
 
-- [x] 1.3 A darkened lamp that someone lit meanwhile gets no kept picture back, and one nobody touched does; verify:
-      `HandOffDarkenedTests`, a person lights the darkened lamp and switches the room off, and `tests/test_streams.py`
-      `PictureTests`, a person lights a darkened lamp meanwhile.
-
 ## 2. A kept picture of a lamp another stream held
 
 - [x] 2.1 A winner at the reserve that is no wish is recorded as no winner; verify: `tests/test_streams.py`
