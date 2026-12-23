@@ -1290,17 +1290,6 @@ class HandOffDarkenedTests(PartCase):
                     self.calls.take(), [("light", "turn_on", {"entity_id": [self.READING], "brightness": 180})]
                 )
 
-    async def test_a_person_lights_the_darkened_lamp_and_switches_the_room_off(self) -> None:
-        """The reading lamp is the person's from the moment they lit it: the show's end does not light it again over
-        their off."""
-        await self.a_show()
-        await self.app([self.READING], "on", brightness=90)
-        self.assertEqual(self.calls.take(), [])
-        await self.app([self.READING, self.CEILING], "off")
-        self.assertEqual(self.holds(), [])
-        await self.the_show_ends()
-        self.assertEqual((self.calls.take(), self.hass.states.get(self.READING).state), ([], "off"))
-
     async def test_the_same_off_after_the_show(self) -> None:
         """Nothing is dark by a show any more: an app's off of the lit lamps, the ceiling last, is a hand's."""
         await self.a_show()

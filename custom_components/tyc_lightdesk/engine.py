@@ -1870,8 +1870,8 @@ class Lightdesk:
 
     @callback
     def _outdate(self, lamps: tuple[str, ...]) -> None:
-        """A wish, a command or an off by hand came for these lamps after a stream kept their picture, or someone lit
-        one of them while it was dark for the stream: the picture no longer outlives the wish it was made under."""
+        """A wish, a command or an off by hand came for these lamps after a stream kept their picture: the picture
+        no longer outlives the wish it was made under."""
         kept = [
             reservation.picture[lamp]
             for reservation in self.reservations.values()
@@ -2392,11 +2392,6 @@ class Lightdesk:
                 if lamp in off_starts and (old.state == STATE_OFF or _brighter(old, new)):
                     for other in off_starts:  # lit during their fade to off: their off after that is not the fade's
                         self.fades.pop(other, None)
-                if old.state == STATE_OFF and lamp not in self.sending and not booting:
-                    # Someone lit a lamp a stream's reservation keeps dark: it is theirs from then on.
-                    reservation = self._reservation(self.decision.winners.get(lamp, ""))
-                    if reservation is not None and lamp in reservation.darkened(self.tables):
-                        self._outdate((lamp,))
                 self._check_outside_brightness(lamp, old, new)
             elif new.state == STATE_OFF and old.state == STATE_ON and lamp in off_starts:
                 self._check_hand_off(hand_off, new)
