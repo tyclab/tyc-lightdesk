@@ -398,14 +398,15 @@ other lamps confirm the press, and covers the lamps that are away too, which get
 of which no part went out takes no hold. A lamp that stays silent after the engine's recall, such as one that follows
 another box's stream, does not undo the press: after the 5 seconds the hold starts if at least one lamp shows what the
 row causes and nobody turned a lamp to something else since. Where the bridge carries the press out, a silent lamp costs
-the hold, unless a stream's reservation wins on it: a stream's own lamp only delays the hold to the end of the 5
-seconds. What a stream does to its own lamp meanwhile is nobody's turn, also where the lamp reported what the row causes
-and its stream lights it again. In a room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait
-does not know a look's `transition`: keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's
-source in the row's slot, for the row's look on the row's lamps; the lamps that reported it count as showing it where
-the hold wins on them, so nothing is sent to them. A press that the lamps do not confirm in time, such as a short press
-with which the bridge steps to its next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no
-hold.
+the hold, unless a running stream drives it: a lamp of a reservation's own address, not one the reservation only
+darkens, once its player answered that the stream runs. Such a lamp only delays the hold to the end of the 5 seconds,
+and a lamp that shows what the row causes must have reported after the press. What a running stream does to a lamp it
+drives meanwhile is nobody's turn, also where the lamp reported what the row causes and its stream lights it again. In a
+room in `shadow` nothing went out, so a silent lamp keeps the hold away. The wait does not know a look's `transition`:
+keep it below 5 seconds in a row that takes a hold. A hold is a wish of the row's source in the row's slot, for the
+row's look on the row's lamps; the lamps that reported it count as showing it where the hold wins on them, so nothing is
+sent to them. A press that the lamps do not confirm in time, such as a short press with which the bridge steps to its
+next scene, takes no hold. A reload meanwhile ends the wait: such a press takes no hold.
 
 A row's press is a recall of its look. A row cannot yet step or toggle, and a look that is no values counts as one
 that lights its lamps.
@@ -486,11 +487,11 @@ response_variable: reserved # result: reserved, id, and waits: the lamps a highe
 The reservation holds its lamps in its source's highest slot, as a wish does, and the engine sends them nothing: no
 automatic send and no command, unless the source's row names the command under `regardless`. The lamps it darkens get an
 off and stay reserved; an off that is refused or gets no answer is tried again by itself, as often and as late as a look
-is (see [Sending](#sending)), and a darkened lamp Home Assistant cannot reach gets it when it comes back. A wish of a look that the source's row names
-under `over_stream` wins on them all the same, and a recall of such a look, a press's included, reaches them too. A new
-arm of the same source replaces the reservation of the arm before; the lamps of that arm stay reserved until an answer
-for the new arm settles it. The reservation is stored and kept over a restart, and over a reload whose tables still take
-its source and its addresses.
+is (see [Sending](#sending)), also where the lamp is changed from outside meanwhile, and a darkened lamp Home Assistant
+cannot reach gets it when it comes back. A wish of a look that the source's row names under `over_stream` wins on them
+all the same, and a recall of such a look, a press's included, reaches them too. A new arm of the same source replaces
+the reservation of the arm before; the lamps of that arm stay reserved until an answer for the new arm settles it. The
+reservation is stored and kept over a restart, and over a reload whose tables still take its source and its addresses.
 
 The player's answers for that session and arm come with `tyc_lightdesk.released`:
 
@@ -507,12 +508,14 @@ data:
   not be sent again; no picture of before the stream is given back. A darkened lamp whose picture the reservation kept
   gets that picture back instead, while the reservation's off went out to it and the wish that won on it at the reserve
   wins again. It gets the picture back too where no wish won at the reserve, or that wish ended meanwhile and its look
-  may not go again, as long as nothing came for the lamp since: no wish, no command, no off at a control, and it is
-  still dark. Another stream's reservation that held the lamp at the reserve is no wish: the picture comes back once
-  that stream let go too. Where that wish's look goes out whole to other lamps, the picture follows it; a picture the
-  lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a refused picture is tried
-  again as a look is, and an unavailable lamp gets it when it comes back; the pictures are stored until then. A stored
-  picture that lost its state is dropped at a start, with a line in the log. `restore: false` declines them.
+  may not go again, as long as nothing came for the lamp since: no wish, no command, no off at a control, nobody lit it
+  from outside, and it is still dark. Another stream's reservation that held the lamp at the reserve is no wish: the
+  picture comes back where that stream has let go by then. Where it still holds the lamp then, the picture is dropped,
+  and does not come back when it lets go later. Where that wish's look goes out whole to other lamps, the picture
+  follows it; a picture the lamp refuses gives way to that look. Where that look may not go again, or nothing wins, a
+  refused picture is tried again as a look is, and an unavailable lamp gets it when it comes back; the pictures are
+  stored until then. A stored picture that lost its state is dropped at a start, with a line in the log.
+  `restore: false` declines them.
 - `armed: true`: the stream runs; the lamps of the arm before come back.
 - No `armed`, or one that is not true or false: unknown, never stopped. The lamps stay reserved, and the engine says
   for each wish which lamps wait for the stream and why.

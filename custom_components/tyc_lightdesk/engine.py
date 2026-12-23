@@ -2709,8 +2709,8 @@ class Lightdesk:
 
         @callback
         def moved(event: Event[EventStateChangedData]) -> None:
-            """A lamp that turns to something else than the row's is not silent: someone wants it so. What a stream does
-            to its own lamp is nobody's wish."""
+            """A lamp that turns to something else than the row's is not silent: someone wants it so. Not a lamp a
+            stream's reservation wins on: what turns such a lamp is nobody's wish."""
             old, new = event.data["old_state"], event.data["new_state"]
             if (
                 old is not None

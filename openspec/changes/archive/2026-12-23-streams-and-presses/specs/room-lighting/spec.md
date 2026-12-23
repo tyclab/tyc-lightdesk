@@ -104,15 +104,23 @@ Met by: a person at home.
 - **WHEN** a second player streams to the lit stairs, a show darkens them with their picture kept, the second player
   lets go and then the show ends
 - **THEN** the stairs show again what they showed before the show; where the show ends while the second player still
-  streams to them, they get nothing
+  streams to them, they get nothing, also not when that player lets go later
+- Proof: `tests/test_streams.py`.
+
+#### Scenario: Someone lights a darkened lamp meanwhile
+
+- **WHEN** a show darkens the lit stairs with their picture kept, an app lights the upper lamp and switches it off
+  again, the show's own shelf reports on and off, and the show ends
+- **THEN** the upper lamp gets nothing and stays as it was left, and the lower lamp gets its picture
 - Proof: `tests/test_streams.py`.
 
 ### Requirement: A hand is a row of the control table
 
 Each control SHALL have rows in the home's tables: the control and the kind of press, what it causes, on which
 lamps, whether it takes a hold and what ends the hold. A hold SHALL start when the lamps' report confirms the
-press; a silent lamp SHALL only delay it where the engine sent the row's look itself or the lamp is a stream's own. A
-replayed press and the row a start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a hand.
+press; a silent lamp SHALL only delay it where the engine sent the row's look itself or a running stream drives the
+lamp. A replayed press and the row a start of Home Assistant writes SHALL count as no press. A sensor SHALL never be a
+hand.
 
 Met by: a person at home.
 
@@ -152,8 +160,9 @@ Met by: a person at home.
 
 - **WHEN** a show streams to the shelf, a control whose bridge switches the library and the stairs off is pressed, and
   the shelf goes on reporting on
-- **THEN** the hold starts when the wait for the report is over and leaves the shelf to its stream; where the ceiling,
-  which is no stream's, stays lit too, or no lamp reports after the press, no hold starts
+- **THEN** the hold starts when the wait for the report is over and leaves the shelf to its stream; no hold starts
+  where the ceiling, which is no stream's, stays lit too, where the lamp that stays lit is one the show only darkens,
+  where the show's player never answered that its stream runs, or where no lamp but the shelf reports after the press
 - Proof: `tests/test_holds.py`.
 
 #### Scenario: A target that is away when the engine carries a press out
@@ -224,15 +233,16 @@ Met by: a person at home; whoever writes a home's tables.
 - **WHEN** the library carries a `hand_off` row, a show over the shelf, which stays dark, darkens the reading lamp with
   its picture kept, and an app or a person in Home Assistant switches the lit ceiling off
 - **THEN** no hold starts, and the show's end gives the reading lamp what it showed before; an app's off of the lit
-  lamps after the show starts the hold
+  lamps after the show starts the hold; where an app lit the reading lamp during the show and switched it off with the
+  ceiling, no hold starts either, and the show's end leaves the reading lamp dark
 - Proof: `tests/test_holds.py`.
 
 ### Requirement: A refused look is tried again by itself
 
 A look that is refused or gets no answer SHALL be tried again at the next decision or, without one, after 5 seconds, and
-at most five times by itself; so SHALL the off a reservation gives the lamps it darkens. A look that may not go again
-SHALL count as sent when its last call gets no answer. A change from outside or a command to one of its lamps SHALL end
-its retries.
+at most five times by itself. A look that may not go again SHALL count as sent when its last call gets no answer. A
+change from outside or a command to one of its lamps SHALL end its retries. A reservation's off for the lamps it darkens
+SHALL be tried again as often and as late; no change from outside SHALL end that.
 
 Met by: whoever changes the engine; a person at home.
 
@@ -265,8 +275,9 @@ Met by: whoever changes the engine; a person at home.
 
 - **WHEN** a show darkens the lit stairs, their network refuses the off or does not answer it, and nothing else is
   decided
-- **THEN** the off goes out again by itself after 5 seconds; refused each time, it is sent six times and no more until a
-  stairs lamp comes back, and a show that ended meanwhile sends none
+- **THEN** the off goes out again by itself after 5 seconds, also where someone changed a stairs lamp meanwhile; refused
+  each time, it is sent six times and no more until a stairs lamp comes back; a show that ended meanwhile sends none
+  and leaves nothing to try again
 - Proof: `tests/test_faults.py`.
 
 ### Requirement: An owed picture is stored and tried again

@@ -560,6 +560,17 @@ class DarkFaultTests(Faults, StreamCase):
         self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["off", "off"]))
         self.assertEqual(self.desk.failures, {})
 
+    async def test_a_hand_before_the_offs_retry(self) -> None:
+        """A look's retry ends where someone changes its lamp meanwhile. This one does not: the stairs are to be dark
+        for the stream."""
+        self.short(engine_module, RETRY_BASE=0.1)
+        self.calls.refuse("light", "turn_off")
+        await self.reserve(darken="stairs")
+        self.calls.take()
+        self.hass.states.async_set(STAIRS[0], "on", {"brightness": 200})
+        await self.pause(0.3)
+        self.assertEqual((self.calls.take(), self.stairs()), ([self.DARK], ["off", "off"]))
+
     async def test_an_off_without_an_answer_goes_again_by_itself(self) -> None:
         self.short(engine_module, RETRY_BASE=0.05)
         self.short(send_module, LIMIT=0.02)

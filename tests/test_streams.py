@@ -404,12 +404,16 @@ class PictureTests(StreamCase):
         self.assertEqual(self.calls.take(), on(STAIRS, {"brightness": 100, "color_temp_kelvin": 3000}))
 
     async def test_a_picture_while_the_other_stream_still_holds_the_lamp(self) -> None:
-        """The show ends while the film box still streams to the stairs: they are the box's, and get no picture."""
+        """The show ends while the film box still streams to the stairs: they are the box's, and get no picture, also
+        not when the box lets go later."""
         await self.a_film_on_the_stairs()
         await self.reserve(darken="stairs", keep=True)
         self.calls.take()
         await self.answer(armed=False)
         self.assertEqual(self.holder(STAIRS[0]), "film_box")
+        self.assertEqual(self.calls.take(), [])
+        await self.call("released", source="film_box", session="f1", arm="a1", armed=False)
+        await self.settle()
         self.assertEqual(self.calls.take(), [])
 
     async def test_a_person_lights_a_darkened_lamp_meanwhile(self) -> None:

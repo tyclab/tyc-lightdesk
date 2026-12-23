@@ -19,12 +19,12 @@ Each was read against the code and run as a probe before it was built.
 ## What Changes
 
 - A `hand_off` hold does not start while a reservation darkens a lamp of the row, for an off by a person in Home
-  Assistant too.
+  Assistant too. A darkened lamp that someone lit meanwhile gets no kept picture back.
 - A kept picture of a lamp that another stream held at the reserve comes back once nothing wins on the lamp.
 - A part of a press's recall that reaches no lamp, because Home Assistant can reach none of its lamps, does not cost
   the press its hold.
-- A press its bridge carries out takes its hold at the end of the wait where only a stream's own lamps stayed silent.
-  A stream's lamp that reported the row's state and is lit again by its stream is nobody's turn.
+- A press its bridge carries out takes its hold at the end of the wait where only lamps a running stream drives stayed
+  silent. Such a lamp that reported the row's state and is lit again by its stream is nobody's turn.
 - A reservation's off that did not go out is tried again as a look is. A darkened lamp that is away gets the off when
   it comes back.
 - A stored picture without its state is dropped at a start, with a line in the log.

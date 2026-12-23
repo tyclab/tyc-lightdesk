@@ -59,17 +59,28 @@ the same in both releases.
 - **Alternative considered:** drop the rule that every part must be sent. Rejected: a refused off would hold a lit
   room.
 
-### 4. A stream's own lamp may stay silent after a bridge's press too
+### 4. A lamp a running stream drives may stay silent after a bridge's press too
 
 - **Choice:** at the end of the wait a press its bridge carried out takes its hold where every reachable lamp that
-  does not show the row's state is won by a reservation, at least one lamp reported the row's state after the press,
-  and none was turned to something else. And the wait no longer counts a stream's lamp that showed the row's state and
-  shows it no more as turned.
-- **Why:** "what a stream does to its own lamp is nobody's wish" stood in the wait already, for a lamp that changes
-  state, and only a recall the engine sent let a silent lamp pass. A stream's lamp goes on showing its stream whoever
-  carried the press out.
+  does not show the row's state is one a running stream drives, a lamp that shows the row's state reported after the
+  press, and none was turned to something else. And the wait no longer counts such a lamp as turned where it showed
+  the row's state and shows it no more.
+- **A lamp a running stream drives:** a reservation wins on it, the player answered that the stream runs, and the lamp
+  is of the reservation's own address. Not a lamp the reservation only darkens, and not a lamp of a reservation that
+  was never answered or whose answer is unknown. It is the reading the engine already has for a look that passes
+  beside a stream.
+- **Why:** a stream's lamp goes on showing its stream whoever carried the press out, and only a recall the engine sent
+  let a silent lamp pass.
+- **A report counts where its lamp shows the row's state itself.** A frame of the stream's lamp after the press says
+  nothing of lamps that were dark before it.
 - **A lamp that is no stream's and stays silent** still costs a bridge's press its hold.
 - **The hold leaves the stream's lamp to its stream** unless the row's source may write the look over a stream.
+- **Unchanged:** a lamp that turns to something else than the row's state during the wait is nobody's turn where any
+  reservation wins on it, as in `0.3.2`. That check was not narrowed: a stream that runs before its player's answer
+  would cost a press the engine sent its hold.
+- **Alternative considered:** any lamp a reservation wins on may stay silent. Built first and rejected by the review:
+  a press held beside a darkened lamp whose off was lost, beside a reservation that never ran, and where only the
+  stream's lamp reported after the press.
 - **Alternative considered:** rows that the engine carries out in place of the bridge. Rejected: the engine would
   send its own off beside the bridge's at every press, and a lost off of any lamp would then hold too.
 
@@ -93,6 +104,19 @@ the same in both releases.
   owed, was queued again, without end: 989 failed sends in 0.3 seconds in the review's probe. The engine's own writes
   always set the state, so this needs a damaged or hand-edited store.
 
+### 7. A darkened lamp that someone lit is theirs
+
+- **Choice:** a lamp a reservation darkens that reports on from outside, with no call of the engine on its way, has
+  its kept picture marked as a wish, a command or an off at a control marks it: the picture no longer comes back where
+  nothing wins on the lamp at the release.
+- **Why:** decision 1 took a hold away. A person who lit a darkened lamp and then switched it and the last lit lamp
+  off got no hold, and the show's end lit that lamp again from its picture, over their off. On `0.3.2` the hold kept it
+  dark.
+- **What cannot mark it:** the stream's own lamps are no darkened lamps, so what their bridge reports at the stream's
+  start or end marks nothing. A call of the engine that is on its way, a signal's blinking and a boot level do not
+  count as from outside.
+- **A darkened lamp nobody touched** gets its picture as before.
+
 ## Risks
 
 - A person who switches every lit lamp off in an app during a show that darkens lamps of the row gets no hold: a rule
@@ -109,6 +133,13 @@ the same in both releases.
   a change from outside; this one does not, because the lamp is dark for the stream.
 - A hold's off that a stream's lamp ignored counts as shown. If the bridge gives that lamp back lit at the stream's
   end, nothing sends the off again.
+- A press at the wall beside a stream whose player has not answered yet, or whose answer is unknown, takes no hold, as
+  on `0.3.2`.
+- Where the wish that won on a darkened lamp at the reserve wins again at the release, the lamp gets its picture back
+  though someone lit it and switched it off meanwhile, as after a command. Without a hold nothing keeps a lamp dark
+  under a wish that wins.
+- A darkened lamp that reports on late, from a call made before the reserve, reads as lit by someone: where nothing
+  wins at the release it stays dark.
 
 ## Recorded, not changed
 
