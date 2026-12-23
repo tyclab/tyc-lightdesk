@@ -412,6 +412,24 @@ class PictureTests(StreamCase):
         self.assertEqual(self.holder(STAIRS[0]), "film_box")
         self.assertEqual(self.calls.take(), [])
 
+    async def test_a_person_lights_a_darkened_lamp_meanwhile(self) -> None:
+        """The upper stairs lamp is the person's from then on and keeps what they left it at, here off. The lower one,
+        which nobody touched, gets its picture back, whatever the stream did to its own shelf meanwhile."""
+        for lamp in STAIRS:
+            self.hass.states.async_set(lamp, "on", self.LIT)
+        await self.reserve(darken="stairs", keep=True)
+        await self.answer(armed=True)
+        self.calls.take()
+        self.hass.states.async_set(SHELF, "on", {"brightness": 200})
+        self.hass.states.async_set(STAIRS[0], "on", {"brightness": 40})
+        await self.settle()
+        self.hass.states.async_set(STAIRS[0], "off")
+        self.hass.states.async_set(SHELF, "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+        await self.answer(armed=False)
+        self.assertEqual(self.calls.take(), on(STAIRS[1:], {"brightness": 100, "color_temp_kelvin": 3000}))
+
     async def test_the_streams_own_lamps_keep_no_picture(self) -> None:
         self.hass.states.async_set(SHELF, "on", self.LIT)
         await self.reserve(darken="library", keep=True)
