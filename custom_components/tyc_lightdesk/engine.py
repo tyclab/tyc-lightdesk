@@ -1758,10 +1758,11 @@ class Lightdesk:
                 # Do not capture an earlier unkept arm's own darkness as the pre-stream picture.
                 if lamp in reservation.picture or self.shown.get(lamp) == reservation.id:
                     continue
+                # Another stream's reservation that held the lamp is no wish to come back to.
                 winner = before.winners.get(lamp)
-                once = winner is None or (
-                    winner in self.wishes and not self.tables.looks[self.wishes[winner].look].again
-                )
+                if winner not in self.wishes:
+                    winner = None
+                once = winner is None or not self.tables.looks[self.wishes[winner].look].again
                 if (owed := self.pictures.get(lamp)) is not None:
                     # Still dark by the stream before: what it showed before that one.
                     reservation.picture[lamp] = {"winner": winner, "once": once, "state": owed.picture}
