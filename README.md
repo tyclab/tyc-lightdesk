@@ -4,12 +4,12 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.3.3`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+Release `0.4.0`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
 the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
 queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
-clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, hands lamps to a stream
-and back, says per room what it decided and sent, and keeps a room in shadow with observed outside service calls. What
-the engine does is written in [`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
+clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, lights a room while
+someone is read in it and ends that light itself, hands lamps to a stream and back, says per room what it decided and
+sent, and keeps a room in shadow with observed outside service calls. What the engine does is written in [`openspec/specs/room-lighting/spec.md`](openspec/specs/room-lighting/spec.md).
 
 ## Install
 
@@ -466,6 +466,54 @@ reads nobody, the end is `clear` from then; when it reads someone again, the end
 unavailable, changes nothing. At a start, a hold whose end passed is over, and every other hold reads the room:
 someone, and it has no end; nobody, and a hold whose end is to come keeps it, while a hold without an end ends `clear`
 after the start.
+
+A room's `hand_off` with `until_lit: true` ends once the room is lit again: when a lamp of its `lamps` that was not on
+reports on, whoever lit it, every hold on these lamps is over.
+
+## A room that follows presence
+
+A room's `follow` row is its rule: the room is lit while someone is read in it, and goes dark its time after.
+
+```yaml
+rooms:
+  stairs:
+    lamps: [light.stairs_upper, light.stairs_lower]
+    follow:
+      slot: rule
+      source: stairs_motion
+      starts: [binary_sensor.stairs_motion, binary_sensor.stairs_door] # turning on, each lights the dark stairs
+      presence: binary_sensor.stairs_presence # who is read on them
+      look: "{{ states('input_select.stairs_tier') }}" # a look's name, or a template that gives one
+      clear: "{{ 60 if is_state('input_select.stairs_tier', 'night') else 195 }}" # seconds, or a time such as {minutes: 3}
+      "off": "off" # the look the engine recalls at the stairs' end
+      hands: [event.stairs_knob] # optional: controls whose press hands the stairs back
+      unless: binary_sensor.stairs_show # optional: while on, no start lights the stairs
+      arrive: true # optional: the look's coming is a start where the stairs read someone
+```
+
+A start is one of the `starts` sensors going from off to on. The engine then hands the row's wish, of the row's source
+in the row's slot, for the look the row gives at that moment. It does so only in a dark room it can reach, where
+`unless` does not read on and no higher slot holds a lamp of the room: a lit room keeps what it shows, and no wish
+waits under a hold or a stream. A `look` that names no look for the room, such as `none`, lets the row rest: no start
+lights the room, the row's wish ends, and the room has no end. With `arrive`, a look that comes after none is a start
+where `presence` reads on.
+
+The room has one end, a time that is stored. While the room is lit or the row's wish stands, and `presence` reads off,
+the end is `clear` after the last change of one of the row's sensors; `clear` is read each time the end is set. While
+`presence` reads on, or is unavailable, the room has no end. Only a change of a row's sensor, a start of Home Assistant
+and lamps that come back lit from unavailable give a room an end: a lamp lit from an app while nobody is read has none
+until a sensor changes. At a start of Home Assistant an end to come is kept, and a lit room without one counts its time
+from the start.
+
+At the end the engine recalls the row's `off` on the room, as a command of the row's source. It is the engine's own
+off, so the room's `hand_off` takes no hold.
+
+The row's wish ends when the room's lamps are off after one was lit, whoever switched them off; when a control under
+`hands` has a new event; when the look is gone; and at the room's end, also where no lamp took the look. Its end sends
+nothing. A wish that a rule hands with the row's source in the row's slot is the row's wish and ends the same way: a
+rule may renew the look that way while the room is lit.
+
+The room's holder names the row under `follow`: its source, the look it gives now and the room's end.
 
 ## Streams
 

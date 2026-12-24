@@ -97,7 +97,7 @@ from .send import (
     target_of,
     wled_coordinator,
 )
-from .tables import ACTIONS, Control, HandOff, Look, Tables, check, read_folder
+from .tables import ACTIONS, Control, Follow, HandOff, Look, Tables, check, is_template, read_folder
 from .wishes import (
     ARMED,
     BACKGROUND,
@@ -454,6 +454,13 @@ class Lightdesk:
         self.retry_timers: dict[tuple[str, str], CALLBACK_TYPE] = {}
         self.send_gen = 0
         self.shown_gen: dict[str, int] = {}
+        self.quiet: dict[str, datetime] = {}
+        """Per room with a rule row, its end: when it goes dark unless a sensor of the row changes first."""
+        self.quiet_timers: dict[str, CALLBACK_TYPE] = {}
+        self.row_looks: dict[str, str | None] = {}
+        """Per room with a rule row, the look the row gave when it was last read."""
+        self.row_lit: set[str] = set()
+        """The rooms whose row's wish has seen a lamp of the room lit: once they are dark again, the wish is over."""
 
     # The tables
 
@@ -501,6 +508,9 @@ class Lightdesk:
             lamp: report for lamp, report in self.shadow_reported.items() if tables.room_of(lamp) in tables.shadow
         }
         self._clear_all_failures()
+        for room in [room for room in self.quiet if room not in tables.follows]:
+            self._quiet_set(room, None)
+        self.row_lit &= set(tables.follows)
         dropped = []
         for wish in list(self.wishes.values()):
             if reason := why_not(tables, wish):
@@ -584,6 +594,12 @@ class Lightdesk:
                 self._let_go(reservation, restore=False)
                 continue
             self.reservations[reservation.source] = reservation
+        raw_quiet = data.get("quiet")
+        for room, raw in raw_quiet.items() if isinstance(raw_quiet, dict) else ():
+            until = dt_util.parse_datetime(raw) if isinstance(raw, str) else None
+            # An end that passed while Home Assistant was down is none: a lit room counts its time anew at the start.
+            if room in self.tables.follows and until is not None and until > now:
+                self.quiet[room] = until
         self.decision = self._decision()
         async_at_started(self.hass, self._async_started)
 
@@ -605,13 +621,14 @@ class Lightdesk:
             if wish.id in self.wishes:
                 self._watch_end(wish)
         self._watch()
+        self._rows_started()
         self._decide(self.dropped)
         self.dropped = []
         self._kick()
         await self._save()
 
     def _data(self) -> dict[str, Any]:
-        return {
+        data = {
             "seq": self.seq,
             "wishes": [wish.as_dict() for wish in self.wishes.values()],
             "shown": self.shown,
@@ -625,6 +642,10 @@ class Lightdesk:
             "reservations": [reservation.as_dict() for reservation in self.reservations.values()],
             "pictures": {lamp: {"picture": item.picture, "after": item.after} for lamp, item in self.pictures.items()},
         }
+        # Written only where a room has an end: a home without a rule row keeps the store's earlier form.
+        if self.quiet:
+            data["quiet"] = {room: until.isoformat() for room, until in self.quiet.items()}
+        return data
 
     async def _save(self) -> None:
         await self.store.async_save(self._data())
@@ -841,6 +862,11 @@ class Lightdesk:
                 wish.sent_to.add(lamp)
         if self.started:
             self._watch_end(wish)
+        for room, row in self.tables.follows.items():
+            if (row.slot, row.source) == (slot, source):
+                self.row_lit.discard(room)
+                if self._lit(self.tables.rooms[room]):
+                    self.row_lit.add(room)
         self._decide(ended)
         await self._save()
         return wish.id
@@ -2021,7 +2047,7 @@ class Lightdesk:
             for wish in sorted(self.wishes.values(), key=lambda wish: wish.seq)
             if wish.presence is not None and set(lamps_of(self.tables, wish)) & set(lamps)
         ]
-        return {
+        holder = {
             "lamps": winners,
             "waits": waits,
             "gone": gone,
@@ -2029,13 +2055,21 @@ class Lightdesk:
             "sources": sources,
             "holds": holds,
         }
+        if (row := self.tables.follows.get(room)) is not None:
+            until = self.quiet.get(room)
+            holder["follow"] = {
+                "source": row.source,
+                "look": self._row_look(row),
+                "end": until.isoformat() if until is not None else None,
+            }
+        return holder
 
     def holder_attributes(self, room: str) -> dict[str, Any]:
         """The holder, small enough for the recorder: its sources and holds always, and the rest where it fits beside
         them. Where it does not, its waits give their number of lamps only; then its lamps are left out; then its waits
         and gone looks are counted. The whole holder is in the action `record`."""
         holder = self.holder(room)
-        named = {key: holder.pop(key) for key in ("sources", "holds")}
+        named = {key: holder.pop(key) for key in ("sources", "holds", "follow") if key in holder}
         limit = RECORDED - len(json.dumps(named))
         if len(json.dumps(holder)) > limit:
             for wait in holder["waits"].values():
@@ -2160,7 +2194,24 @@ class Lightdesk:
         entities = sorted({entity for look in self.tables.looks.values() for entity in look_entities(look)})
         if entities:
             self.watching.append(async_track_state_change_event(self.hass, entities, self._entity_changed))
-        controls = sorted({row.event for row in self.tables.controls.values()})
+        rows = self.tables.follows
+        if sensors := sorted({sensor for row in rows.values() for sensor in (*row.starts, row.presence)}):
+            self.watching.append(async_track_state_change_event(self.hass, sensors, self._row_sensor_changed))
+        self.row_looks = {room: self._row_look(row) for room, row in rows.items()}
+        for room, row in rows.items():
+            if not is_template(row.look):
+                continue
+
+            @callback
+            def look_changed(_event: Any, _updates: Any, room: str = room) -> None:
+                self._row_look_changed(room)
+
+            track = async_track_template_result(
+                self.hass, [TrackTemplate(Template(row.look, self.hass), None)], look_changed
+            )
+            self.watching.append(track.async_remove)
+        hands = {hand for row in rows.values() for hand in row.hands}
+        controls = sorted({row.event for row in self.tables.controls.values()} | hands)
         # A control the tables keep keeps its watch's start and, where it shows no event now, its last event.
         now = dt_util.utcnow()
         self.since = {control: self.since.get(control, now) for control in controls}
@@ -2357,6 +2408,8 @@ class Lightdesk:
                 self._append_record(report)
         if new is None or new.state == STATE_UNKNOWN:
             return
+        if self.started and room is not None:
+            self._room_lamp_changed(room, lamp, old, new)
         if new.state == STATE_UNAVAILABLE:
             self._cancel_outside(lamp)
             if not new.attributes.get(ATTR_RESTORED):
@@ -2580,6 +2633,191 @@ class Lightdesk:
             return
         LOGGER.info("Outside off of %s confirmed by its lamps: hold %s", hand_off.room, wish_id)
 
+    # A room that follows presence
+
+    def _row_wish(self, row: Follow) -> Wish | None:
+        return next((wish for wish in self.wishes.values() if (wish.slot, wish.source) == (row.slot, row.source)), None)
+
+    def _row_look(self, row: Follow) -> str | None:
+        """The look the row gives now; None where it names no look for its room: the row rests."""
+        name = row.look
+        if is_template(name):
+            try:
+                name = str(Template(name, self.hass).async_render(parse_result=False)).strip()
+            except TemplateError as err:
+                LOGGER.warning("The look of rooms.%s.follow cannot be read: %s", row.room, err)
+                return None
+        return None if look_misfits(self.tables, name, row.room) else name
+
+    def _row_clear(self, row: Follow) -> float | None:
+        """The row's time in seconds as it reads now; None where it gives no time above zero."""
+        try:
+            seconds = float(Template(row.clear, self.hass).async_render(parse_result=False))
+        except (TemplateError, TypeError, ValueError) as err:
+            LOGGER.warning("The clear time of rooms.%s.follow cannot be read: %s", row.room, err)
+            return None
+        if not math.isfinite(seconds) or seconds <= 0:
+            LOGGER.warning("The clear time of rooms.%s.follow is no time above zero: %s", row.room, seconds)
+            return None
+        return seconds
+
+    @callback
+    def _quiet_arm(self, room: str) -> None:
+        if cancel := self.quiet_timers.pop(room, None):
+            cancel()
+        if (until := self.quiet.get(room)) is None:
+            return
+
+        @callback
+        def ended(_now: datetime) -> None:
+            self._quiet_ended(room)
+
+        self.quiet_timers[room] = async_track_point_in_utc_time(self.hass, ended, until)
+
+    @callback
+    def _quiet_set(self, room: str, until: datetime | None) -> None:
+        """Set, move or take away a room's end; it is stored."""
+        if self.quiet.get(room) == until:
+            return
+        if until is None:
+            del self.quiet[room]
+        else:
+            self.quiet[room] = until
+        self._quiet_arm(room)
+        async_dispatcher_send(self.hass, SIGNAL)
+        self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    @callback
+    def _follow(self, room: str, touched: bool) -> None:
+        """A room's end. While the room is lit or the row's wish stands, and the row's presence reads nobody, the end
+        is the row's time from the moment one of its sensors changed. A room that reads someone, or whose presence
+        has no reading, has none, nor has a dark room without the wish or a row that rests. `touched`: a sensor of the
+        row changed, Home Assistant started, or the lamps came back lit; nothing else gives a room an end."""
+        row = self.tables.follows[room]
+        state = self.hass.states.get(row.presence)
+        held = state is not None and state.state in (STATE_ON, STATE_UNAVAILABLE)
+        active = bool(self._lit(self.tables.rooms[room])) or self._row_wish(row) is not None
+        if held or not active or self._row_look(row) is None:
+            self._quiet_set(room, None)
+        elif touched and (seconds := self._row_clear(row)) is not None:
+            self._quiet_set(room, dt_util.utcnow() + timedelta(seconds=seconds))
+
+    @callback
+    def _quiet_ended(self, room: str) -> None:
+        """The room's end: the row's off where a lamp is lit, and the end of the row's wish."""
+        self.quiet_timers.pop(room, None)
+        self.quiet.pop(room, None)
+        row = self.tables.follows.get(room)
+        if row is not None:
+            if self._lit(self.tables.rooms[room]) and not self._command_misfits(
+                "recall", room, row.source, None, None, row.off
+            ):
+                self._queue_command(action="recall", address=room, source=row.source, look=row.off)
+            if (wish := self._row_wish(row)) is not None:
+                self.row_lit.discard(room)
+                self._end(wish.id, "its room's time ended")
+        async_dispatcher_send(self.hass, SIGNAL)
+        self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
+
+    @callback
+    def _row_start(self, row: Follow) -> None:
+        """A start: the row's wish for a dark room, where it would win on every lamp. A lit room keeps what it shows,
+        and no wish waits under a higher slot."""
+        if (look := self._row_look(row)) is None:
+            return
+        if row.unless is not None and self.hass.states.is_state(row.unless, STATE_ON):
+            return
+        lamps = self.tables.rooms[row.room]
+        if self._lit(lamps) or not any(reachable(self.hass, lamp) for lamp in lamps):
+            return
+        rank = {slot: index for index, slot in enumerate(self.tables.slots)}
+        if any((holder := self.winner(lamp)) is not None and rank[holder.slot] < rank[row.slot] for lamp in lamps):
+            return
+        self.hass.async_create_task(self._row_wishes(row, look), "tyc_lightdesk follow", eager_start=True)
+
+    async def _row_wishes(self, row: Follow, look: str) -> None:
+        try:
+            await self.async_wish(slot=row.slot, look=look, address=row.room, source=row.source)
+        except Refused as err:
+            LOGGER.warning("A start of %s lights nothing: %s", row.room, err)
+
+    @callback
+    def _row_sensor_changed(self, event: Event[EventStateChangedData]) -> None:
+        """A sensor of a row changed: a start where one of its `starts` turned on, and the room's end anew."""
+        sensor, old, new = event.data["entity_id"], event.data["old_state"], event.data["new_state"]
+        if old is None or new is None or old.state == new.state:
+            return
+        for room, row in self.tables.follows.items():
+            if sensor not in (*row.starts, row.presence):
+                continue
+            edge = {old.state, new.state} == {STATE_ON, STATE_OFF}
+            if sensor in row.starts and edge and new.state == STATE_ON:
+                self._row_start(row)
+            self._follow(room, touched=edge or sensor == row.presence)
+
+    @callback
+    def _row_look_changed(self, room: str) -> None:
+        """The row's look reads anew. One that is gone ends the row's wish and the room's end and sends nothing; one
+        that comes is a start where the row says `arrive` and the room reads someone."""
+        if (row := self.tables.follows.get(room)) is None:
+            return
+        before, look = self.row_looks.get(room), self._row_look(row)
+        self.row_looks[room] = look
+        if look is None:
+            if (wish := self._row_wish(row)) is not None:
+                self.row_lit.discard(room)
+                self._end(wish.id, "its row names no look")
+            self._quiet_set(room, None)
+        elif before is None and row.arrive and self.hass.states.is_state(row.presence, STATE_ON):
+            self._row_start(row)
+            self._follow(room, touched=True)
+        async_dispatcher_send(self.hass, SIGNAL)
+
+    @callback
+    def _room_lamp_changed(self, room: str, lamp: str, old: State | None, new: State) -> None:
+        """A lamp of a room with a rule row, or with a `hand_off` that ends once the room is lit, reports."""
+        lamps = self.tables.rooms[room]
+        if (row := self.tables.follows.get(room)) is not None:
+            wish = self._row_wish(row)
+            if wish is None:
+                self.row_lit.discard(room)
+            elif self._lit(lamps):
+                self.row_lit.add(room)
+            elif room in self.row_lit and any(reachable(self.hass, other) for other in lamps):
+                # Lit and dark again, whoever switched it off: the room is no longer the row's.
+                self.row_lit.discard(room)
+                self._end(wish.id, "its room's lamps are off")
+            back = new.state == STATE_ON and (old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN))
+            self._follow(room, touched=back and room not in self.quiet)
+        hand_off = self.tables.hand_offs.get(room)
+        if (
+            hand_off is not None
+            and hand_off.until_lit
+            and new.state == STATE_ON
+            and old is not None
+            and old.state != STATE_ON
+            and lamp in (self.tables.lamps(hand_off.lamps) or ())
+        ):
+            covered = set(self.tables.lamps(hand_off.lamps) or ())
+            for wish in list(self.wishes.values()):
+                if wish.presence is not None and covered & set(lamps_of(self.tables, wish)):
+                    self._end(wish.id, "its room is lit again")
+
+    @callback
+    def _rows_started(self) -> None:
+        """At a start of Home Assistant: a row's wish whose room is dark is over, an end to come is kept, and a lit
+        room without one counts its time from now."""
+        for room, row in self.tables.follows.items():
+            lamps = self.tables.rooms[room]
+            if (wish := self._row_wish(row)) is not None:
+                if self._lit(lamps):
+                    self.row_lit.add(room)
+                elif any(reachable(self.hass, lamp) for lamp in lamps):
+                    LOGGER.info("Wish %s of %s dropped at the start: its room is dark", wish.id, wish.source)
+                    self.dropped.append(self._remove(wish.id))
+            self._quiet_arm(room)
+            self._follow(room, touched=room not in self.quiet)
+
     @callback
     def _entity_changed(self, event: Event[EventStateChangedData]) -> None:
         """A look's scene or select that comes, or comes back, or changes while a look is gone: the looks that waited
@@ -2658,6 +2896,10 @@ class Lightdesk:
         for row in self.tables.controls.values():
             if (row.event, row.press) == (control, kind):
                 self._press(row, asked=False)
+        for follow in self.tables.follows.values():
+            if control in follow.hands and (wish := self._row_wish(follow)) is not None:
+                self.row_lit.discard(follow.room)
+                self._end(wish.id, "a hand took its room")
 
     async def async_press(self, control: str) -> None:
         """A press of a row asked from elsewhere, such as a card: it counts as the control's own."""

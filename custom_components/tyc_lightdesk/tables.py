@@ -111,6 +111,33 @@ class HandOff:
     look: str
     presence: str
     clear: float
+    until_lit: bool = False
+    """Whether a lamp of `lamps` that is lit again ends every hold on them."""
+
+
+@dataclass(frozen=True)
+class Follow:
+    """A room's rule row: the room is lit while someone is read in it, and goes dark its time after."""
+
+    room: str
+    slot: str
+    source: str
+    starts: tuple[str, ...]
+    """The sensors whose turning on lights the dark room."""
+    presence: str
+    """The sensor of someone in the room: while it reads on, or has no reading, the room has no end."""
+    look: str
+    """A look's name, or a template that gives one; a name that is no look for the room lets the row rest."""
+    clear: str
+    """A template of the seconds from the room's sensors' last change to its end, read each time the end is set."""
+    off: str
+    """The look the engine recalls at the room's end."""
+    hands: tuple[str, ...] = ()
+    """Controls whose press hands the room back: the row's wish ends."""
+    unless: str | None = None
+    """A sensor that, while on, keeps a start from lighting the room."""
+    arrive: bool = False
+    """Whether the look's coming is a start where the room reads someone."""
 
 
 @dataclass(frozen=True)
@@ -142,6 +169,8 @@ class Tables:
     groups: dict[str, str] = field(default_factory=dict)
     """Per room that names one, the light entity that holds its lamps (a bridge's room or zone, a light group): a toggle
     or a relative step that reaches the whole room goes to it in one call."""
+    follows: dict[str, Follow] = field(default_factory=dict)
+    """Per room that names one, its rule row."""
 
     def room_of(self, lamp: str) -> str | None:
         return next((room for room, lamps in self.rooms.items() if lamp in lamps), None)
@@ -232,6 +261,26 @@ def _above_zero(value: timedelta) -> timedelta:
     return value
 
 
+def is_template(text: str) -> bool:
+    return "{{" in text or "{%" in text
+
+
+def _text_or_template(value: Any) -> str:
+    """A name, or a template that gives one: kept as its text."""
+    text = cv.string(value)
+    if is_template(text):
+        cv.template(text)
+    return text
+
+
+def _seconds_or_template(value: Any) -> str:
+    """A time above zero, kept as its seconds, or a template that gives the seconds: kept as its text."""
+    if isinstance(value, str) and is_template(value):
+        cv.template(value)
+        return value
+    return str(_above_zero(cv.positive_time_period(value)).total_seconds())
+
+
 _LAMPS = vol.All(cv.ensure_list, vol.Length(min=1), [_entity("light")])
 LIGHT_STATE = vol.Schema(
     {vol.Required("state"): _name, vol.Optional("slot"): _name, vol.Optional("while"): cv.template}
@@ -245,6 +294,21 @@ HAND_OFF = vol.Schema(
         vol.Required("look"): cv.string,
         vol.Required("presence"): _entity("binary_sensor"),
         vol.Required("clear"): vol.All(cv.positive_time_period, _above_zero),
+        vol.Optional("until_lit", default=False): cv.boolean,
+    }
+)
+FOLLOW = vol.Schema(
+    {
+        vol.Required("slot"): cv.string,
+        vol.Required("source"): cv.string,
+        vol.Required("starts"): vol.All(cv.ensure_list, vol.Length(min=1), [_entity("binary_sensor")]),
+        vol.Required("presence"): _entity("binary_sensor"),
+        vol.Required("look"): _text_or_template,
+        vol.Required("clear"): _seconds_or_template,
+        vol.Required("off"): cv.string,
+        vol.Optional("hands", default=[]): vol.All(cv.ensure_list, [_entity("event")]),
+        vol.Optional("unless"): _entity("binary_sensor"),
+        vol.Optional("arrive", default=False): cv.boolean,
     }
 )
 ROOM = vol.Schema(
@@ -253,6 +317,7 @@ ROOM = vol.Schema(
         vol.Optional("shadow", default=False): cv.boolean,
         vol.Optional("states", default=[]): vol.All(cv.ensure_list, [LIGHT_STATE]),
         vol.Optional("hand_off"): HAND_OFF,
+        vol.Optional("follow"): FOLLOW,
         vol.Optional("group"): _entity("light"),
     }
 )
@@ -591,6 +656,39 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
             look=hand_off["look"],
             presence=hand_off["presence"],
             clear=hand_off["clear"].total_seconds(),
+            until_lit=hand_off["until_lit"],
+        )
+    from .wishes import look_misfits  # wishes imports this module
+
+    rule_rows: dict[tuple[str, str], str] = {}
+    for room_name, room in room_rows.items():
+        if (follow := room.get("follow")) is None:
+            continue
+        where = f"{found['rooms'][room_name][0]}: rooms.{room_name}.follow"
+        row = (follow["slot"], follow["source"])
+        if row in rule_rows:
+            reasons.append(f"{where}: source {row[1]} follows rooms.{rule_rows[row]} in slot {row[0]} already")
+        rule_rows.setdefault(row, room_name)
+        if not slots_twice:
+            if follow["source"] not in tables.sources:
+                reasons.append(f"{where}.source: {follow['source']!r} is no source")
+            elif follow["slot"] not in tables.sources[follow["source"]]:
+                reasons.append(f"{where}: source {follow['source']} may not wish in slot {follow['slot']}")
+        for key in ("look", "off"):
+            if not is_template(follow[key]) and (reason := look_misfits(tables, follow[key], room_name)):
+                reasons.append(f"{where}.{key}: {reason}")
+        tables.follows[room_name] = Follow(
+            room=room_name,
+            slot=follow["slot"],
+            source=follow["source"],
+            starts=tuple(follow["starts"]),
+            presence=follow["presence"],
+            look=follow["look"],
+            clear=follow["clear"],
+            off=follow["off"],
+            hands=tuple(follow["hands"]),
+            unless=follow.get("unless"),
+            arrive=follow["arrive"],
         )
     presses: dict[tuple[str, str], str] = {}
     for name, row in controls.items():
