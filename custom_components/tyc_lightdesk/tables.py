@@ -112,7 +112,7 @@ class HandOff:
     presence: str
     clear: float
     until_lit: bool = False
-    """Whether a lamp of `lamps` that is lit again ends every hold on them."""
+    """Whether a lamp of `lamps` that goes from off to on ends every hold on them."""
 
 
 @dataclass(frozen=True)

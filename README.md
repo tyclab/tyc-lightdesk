@@ -467,8 +467,9 @@ unavailable, changes nothing. At a start, a hold whose end passed is over, and e
 someone, and it has no end; nobody, and a hold whose end is to come keeps it, while a hold without an end ends `clear`
 after the start.
 
-A room's `hand_off` with `until_lit: true` ends once the room is lit again: when a lamp of its `lamps` that was not on
-reports on, whoever lit it, every hold on these lamps is over.
+A room's `hand_off` with `until_lit: true` ends once the room is lit again: when a lamp of its `lamps` that was off
+reports on, whoever lit it, every hold on these lamps is over. A lamp that comes back lit from unavailable ends none: it
+gets the hold's look, as every lamp that comes back gets the look that wins on it.
 
 ## A room that follows presence
 
@@ -500,10 +501,10 @@ where `presence` reads on.
 
 The room has one end, a time that is stored. While the room is lit or the row's wish stands, and `presence` reads off,
 the end is `clear` after the last change of one of the row's sensors; `clear` is read each time the end is set. While
-`presence` reads on, or is unavailable, the room has no end. Only a change of a row's sensor, a start of Home Assistant
-and lamps that come back lit from unavailable give a room an end: a lamp lit from an app while nobody is read has none
-until a sensor changes. At a start of Home Assistant an end to come is kept, and a lit room without one counts its time
-from the start.
+`presence` reads on, is unavailable or is no entity of Home Assistant, the room has no end. Only a change of a row's
+sensor, a start of Home Assistant and lamps that come back lit from unavailable give a room an end: a lamp lit from an
+app while nobody is read has none until a sensor changes. At a start of Home Assistant an end to come is kept, and a
+lit room without one counts its time from the start.
 
 At the end the engine recalls the row's `off` on the room, as a command of the row's source. It is the engine's own
 off, so the room's `hand_off` takes no hold.

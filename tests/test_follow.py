@@ -184,6 +184,15 @@ class EndTests(FollowCase):
         await self.past_the_time()
         self.assertEqual(self.calls.take(), OFF)
 
+    async def test_a_presence_sensor_home_assistant_does_not_have_gives_no_end(self) -> None:
+        await self.lit_by_the_row()
+        self.set(MOTION, "off")
+        self.hass.states.async_remove(PRESENCE)
+        await self.settle()
+        self.assertIsNone(self.end())
+        await self.past_the_time()
+        self.assertEqual(self.calls.take(), [])
+
     async def test_the_time_is_read_when_the_end_is_set(self) -> None:
         await self.lit_by_the_row()
         self.set(CLEAR, "30")
@@ -312,6 +321,14 @@ class UntilLitTests(FollowCase):
         self.set(STAIRS[0], "on", brightness=120)
         await self.settle()
         self.assertEqual((self.holds(), self.calls.take()), ([], []))
+
+    async def test_a_lamp_that_comes_back_lit_ends_no_hold(self) -> None:
+        await self.hold_by_an_off_from_outside()
+        self.calls.take()
+        self.set(STAIRS[0], STATE_UNAVAILABLE)
+        self.set(STAIRS[0], "on", brightness=120)
+        await self.settle()
+        self.assertEqual((len(self.holds()), self.calls.take()), (1, OFF[:1]))
 
 
 class WithoutUntilLitTests(UntilLitTests):

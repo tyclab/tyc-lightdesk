@@ -2695,7 +2695,8 @@ class Lightdesk:
         row changed, Home Assistant started, or the lamps came back lit; nothing else gives a room an end."""
         row = self.tables.follows[room]
         state = self.hass.states.get(row.presence)
-        held = state is not None and state.state in (STATE_ON, STATE_UNAVAILABLE)
+        # No reading is no reading of nobody: a sensor that is unavailable, or that Home Assistant does not have.
+        held = state is None or state.state in (STATE_ON, STATE_UNAVAILABLE)
         active = bool(self._lit(self.tables.rooms[room])) or self._row_wish(row) is not None
         if held or not active or self._row_look(row) is None:
             self._quiet_set(room, None)
@@ -2795,7 +2796,7 @@ class Lightdesk:
             and hand_off.until_lit
             and new.state == STATE_ON
             and old is not None
-            and old.state != STATE_ON
+            and old.state == STATE_OFF
             and lamp in (self.tables.lamps(hand_off.lamps) or ())
         ):
             covered = set(self.tables.lamps(hand_off.lamps) or ())

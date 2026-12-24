@@ -44,7 +44,7 @@ Met by: whoever writes a home's tables; a person at home.
 ### Requirement: A room with a rule row has one stored end
 
 While the room is lit or the row's wish stands, and the row's presence reads off, the room's end SHALL be the row's
-time after the last change of one of the row's sensors. While the presence reads on or is unavailable the room SHALL
+time after the last change of one of the row's sensors. While the presence reads on or has no reading the room SHALL
 have no end. Only a sensor's change, a start of Home Assistant and lamps that come back lit SHALL give a room an end.
 A start SHALL keep an end to come.
 
@@ -53,7 +53,8 @@ Met by: a home's rules; a person at home.
 #### Scenario: The sensors move the end
 
 - **WHEN** the stairs are lit, read nobody, and their door opens; then they read someone; then nobody
-- **THEN** the end moves at the door, goes while someone is read or the sensor is unavailable, and is set anew
+- **THEN** the end moves at the door, goes while someone is read, the sensor is unavailable or Home Assistant does
+  not have it, and is set anew
 - Proof: `tests/test_follow.py`.
 
 #### Scenario: A lamp lit with nobody there
@@ -128,8 +129,8 @@ Met by: a home's rules; a person at home.
 
 ### Requirement: A hand_off may end once its room is lit
 
-A room's `hand_off` MAY say `until_lit: true`: when a lamp of its lamps that was not on reports on, every hold on
-these lamps SHALL end. Without the key a hold SHALL go on.
+A room's `hand_off` MAY say `until_lit: true`: when a lamp of its lamps that was off reports on, every hold on these
+lamps SHALL end. A lamp that comes back lit from unavailable SHALL end none. Without the key a hold SHALL go on.
 
 Met by: whoever writes a home's tables; a person at home.
 
@@ -137,4 +138,10 @@ Met by: whoever writes a home's tables; a person at home.
 
 - **WHEN** an off from outside holds the stairs and an app lights one of their lamps
 - **THEN** with `until_lit` the hold is over; without it the hold stands
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: A lamp comes back lit during a hold
+
+- **WHEN** an off from outside holds the stairs, and one of their lamps drops out and comes back lit
+- **THEN** the hold stands and that lamp gets the hold's off
 - Proof: `tests/test_follow.py`.
