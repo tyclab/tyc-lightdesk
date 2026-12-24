@@ -112,7 +112,8 @@ class HandOff:
     presence: str
     clear: float
     until_lit: bool = False
-    """Whether a lamp of `lamps` that goes from off to on ends every hold on them."""
+    """Whether a lamp of `lamps` that goes from off to on ends every hold on them. No signal's blink does, nor a lamp
+    that comes back lit."""
 
 
 @dataclass(frozen=True)
@@ -125,11 +126,13 @@ class Follow:
     starts: tuple[str, ...]
     """The sensors whose turning on lights the dark room."""
     presence: str
-    """The sensor of someone in the room: while it reads on, or has no reading, the room has no end."""
+    """The sensor of someone in the room: while it reads on at the room's end, or has no reading, the time counts
+    again."""
     look: str
     """A look's name, or a template that gives one; a name that is no look for the room lets the row rest."""
     clear: str
-    """A template of the seconds from the room's sensors' last change to its end, read each time the end is set."""
+    """A template of the seconds from a start or an edge of the row's sensors to the room's end, read each time the
+    end is set."""
     off: str
     """The look the engine recalls at the room's end."""
     hands: tuple[str, ...] = ()
@@ -674,9 +677,12 @@ def check(docs: list[tuple[str, Any]]) -> Tables:
                 reasons.append(f"{where}.source: {follow['source']!r} is no source")
             elif follow["slot"] not in tables.sources[follow["source"]]:
                 reasons.append(f"{where}: source {follow['source']} may not wish in slot {follow['slot']}")
-        for key in ("look", "off"):
-            if not is_template(follow[key]) and (reason := look_misfits(tables, follow[key], room_name)):
-                reasons.append(f"{where}.{key}: {reason}")
+        if not is_template(follow["look"]) and (reason := look_misfits(tables, follow["look"], room_name)):
+            reasons.append(f"{where}.look: {reason}")
+        if is_template(follow["off"]):
+            reasons.append(f"{where}.off: the off is a look's name, not a template")
+        elif reason := look_misfits(tables, follow["off"], room_name):
+            reasons.append(f"{where}.off: {reason}")
         tables.follows[room_name] = Follow(
             room=room_name,
             slot=follow["slot"],
