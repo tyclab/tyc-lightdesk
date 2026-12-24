@@ -1,0 +1,33 @@
+# The example home with a rule row on its stairs: the stairs are lit while someone is on them.
+rooms:
+  library:
+    lamps: [light.library_ceiling, light.library_reading, light.library_shelf]
+    group: light.library
+  atelier:
+    lamps: [light.atelier_board, light.atelier_bench]
+  stairs:
+    lamps: [light.stairs_upper, light.stairs_lower]
+    follow:
+      slot: rule
+      source: stairs_motion
+      starts: [binary_sensor.stairs_motion, binary_sensor.stairs_door]
+      presence: binary_sensor.stairs_presence
+      look: "{{ states('input_select.stairs_tier') }}" # a name that is no look: the row rests
+      clear: "{{ states('input_number.stairs_clear') | float(0.4) }}" # seconds
+      "off": "off"
+      hands: [event.stairs_knob]
+      unless: binary_sensor.stairs_show
+      arrive: true
+    hand_off:
+      slot: hand
+      source: wall_dimmer
+      look: "off"
+      presence: binary_sensor.stairs_presence
+      clear: {minutes: 10}
+      until_lit: true
+
+sets:
+  reading_corner: [light.library_reading, light.library_shelf]
+  show_area: [light.library_shelf, light.atelier_board]
+  board: [light.atelier_board]
+  reading_lamp: [light.library_reading]
