@@ -51,7 +51,65 @@ def cellar(*keys: str) -> str:
     )
 
 
+def attic(**change: str | None) -> str:
+    """more.yaml with an attic of one lamp and its rule row, with `change`; None leaves a key out."""
+    row = {
+        "slot": "rule",
+        "source": "dusk_rule",
+        "starts": "[binary_sensor.attic_motion]",
+        "presence": "binary_sensor.attic_presence",
+        "look": "warm_low",
+        "clear": "60",
+        '"off"': '"off"',
+    } | change
+    return "rooms:\n  attic:\n    lamps: [light.attic]\n    follow:\n" + "".join(
+        f"      {key}: {value}\n" for key, value in row.items() if value is not None
+    )
+
+
 MISTAKES = {
+    "a rule row whose source is none": (
+        "more.yaml",
+        attic(source="nobody"),
+        "more.yaml: rooms.attic.follow.source: 'nobody' is no source",
+    ),
+    "a rule row whose source may not wish in its slot": (
+        "more.yaml",
+        attic(slot="hand"),
+        "more.yaml: rooms.attic.follow: source dusk_rule may not wish in slot hand",
+    ),
+    "a rule row whose look is none": (
+        "more.yaml",
+        attic(look="candle"),
+        "more.yaml: rooms.attic.follow.look: 'candle' is no look",
+    ),
+    "a rule row whose off is none": (
+        "more.yaml",
+        attic(**{'"off"': "dark"}),
+        "more.yaml: rooms.attic.follow.off: 'dark' is no look",
+    ),
+    "a rule row whose look changes other lamps": (
+        "more.yaml",
+        attic(look="library_dusk"),
+        "more.yaml: rooms.attic.follow.look: look library_dusk changes library, which does not hold all of attic",
+    ),
+    "a rule row without a time": (
+        "more.yaml",
+        attic(clear="0"),
+        "more.yaml: rooms.attic.follow.clear: a room's clear time is above zero",
+    ),
+    "a rule row started by a lamp": (
+        "more.yaml",
+        attic(starts="[light.attic]"),
+        "more.yaml: rooms.attic.follow.starts",
+    ),
+    "two rule rows of one source": (
+        "more.yaml",
+        attic() + "  cellar:\n    lamps: [light.cellar]\n    follow:\n      slot: rule\n      source: dusk_rule\n"
+        "      starts: [binary_sensor.cellar_motion]\n      presence: binary_sensor.cellar_presence\n"
+        '      look: warm_low\n      clear: 60\n      "off": "off"\n',
+        "more.yaml: rooms.cellar.follow: source dusk_rule follows rooms.attic in slot rule already",
+    ),
     "a look names no address": (
         "looks.yaml",
         "looks:\n  dusk:\n    lamps: nowhere\n    scene: scene.library_dusk\n",
