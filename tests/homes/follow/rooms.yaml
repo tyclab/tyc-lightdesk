@@ -11,7 +11,7 @@ rooms:
       slot: rule
       source: stairs_motion
       starts: [binary_sensor.stairs_motion, binary_sensor.stairs_door]
-      presence: binary_sensor.stairs_presence
+      presence: binary_sensor.stairs_presence # who is read on them
       look: "{{ states('input_select.stairs_tier') }}" # a name that is no look: the row rests
       clear: "{{ states('input_number.stairs_clear') | float(0.4) }}" # seconds
       "off": "off"
