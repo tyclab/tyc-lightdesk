@@ -13,7 +13,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
-from harness import EngineCase, put_home
+from harness import DOMAIN, EngineCase, put_home
 
 STAIRS = ["light.stairs_upper", "light.stairs_lower"]
 MOTION = "binary_sensor.stairs_motion"
@@ -279,15 +279,16 @@ class EndTests(FollowCase):
         for lamp in STAIRS:
             self.set(lamp, STATE_UNAVAILABLE)
         await self.settle()
-        self.set(STAIRS[1], "on", brightness=60)
+        # The one that comes back first reports off: the other may still be lit.
         self.set(STAIRS[1], "off")
         await self.settle()
         self.assertIsNotNone(self.rows_wish())
         self.set(STAIRS[0], "on", brightness=60)
         await self.settle()
         self.assertIsNotNone(self.rows_wish())
-        # Every lamp it saw lit reports off: the room is no longer the row's.
-        self.set(STAIRS[0], "off")
+        # Every lamp it saw lit is switched off: the room is no longer the row's.
+        for lamp in STAIRS:
+            self.set(lamp, "off")
         await self.settle()
         self.assertIsNone(self.rows_wish())
 
@@ -436,7 +437,7 @@ class KeptEndTests(FollowCase):
 
 class ReloadTests(FollowCase):
     async def reload(self) -> None:
-        await self.call("reload")
+        await self.hass.services.async_call(DOMAIN, "reload", {}, blocking=True)
         await self.settle()
 
     async def test_a_row_that_goes_takes_its_wish_and_its_end_with_it(self) -> None:
@@ -459,13 +460,15 @@ class ReloadTests(FollowCase):
     async def test_a_row_that_comes_takes_the_wish_of_its_source(self) -> None:
         self.rewrite("source: stairs_motion", "source: dusk_rule")
         await self.reload()
-        await self.lit_by_hand()
-        await self.call("wish", slot="rule", look="warm_low", address="stairs", source="stairs_motion")
+        # One lamp lit: its off is the only report to come.
+        self.set(STAIRS[0], "on", brightness=60)
+        await self.call(
+            "wish", slot="rule", look="warm_low", address="reading_lamp_of_the_stairs", source="stairs_motion"
+        )
         await self.settle()
         self.rewrite("source: dusk_rule", "source: stairs_motion")
         await self.reload()
-        for lamp in STAIRS:
-            self.set(lamp, "off")
+        self.set(STAIRS[0], "off")
         await self.settle()
         self.assertIsNone(self.rows_wish())
 

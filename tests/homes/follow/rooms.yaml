@@ -31,3 +31,4 @@ sets:
   show_area: [light.library_shelf, light.atelier_board]
   board: [light.atelier_board]
   reading_lamp: [light.library_reading]
+  reading_lamp_of_the_stairs: [light.stairs_upper]
