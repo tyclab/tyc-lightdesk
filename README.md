@@ -4,7 +4,7 @@ A light engine for Home Assistant. A home's rules hand it wishes; it decides per
 says what it decided, what waits and what it sent. It knows no home: the rooms, lamps, slots, sources and looks are
 the home's own tables, a folder of YAML files.
 
-Release `0.4.1`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
+Release `0.4.2`. This version loads and checks its tables, takes wishes and commands (a step by its row's amount or by
 the caller's, a toggle through a room's group where it reaches the whole room), sends each lamp's winner through one
 queue per bridge or board, reading each send's answer, restores WLED master brightness across overrides without
 clobbering segment trim or waking dark boards, holds lamps a hand or an outside off switched, lights a room while
@@ -503,27 +503,43 @@ the row's wish ends. A template that cannot be read says nothing: while it fails
 or unknown, as when a home reloads its templates, the row keeps the look it gave last. No wish ends for it, no end
 moves, and its return is no start.
 
-A timed room has one end, a time that is stored: `clear` after the start, read then. Three things time a room: a
-start, a start of Home Assistant that finds the room lit and without an end to come, and lamps that come back lit
-after none of the room could be reached. A lamp lit from an app is not timed until the next start, and no sensor that
-only changes, and no single lamp that drops out and comes back, times a room. While a room is timed, each turn on or
-off of one of the row's sensors counts its time anew; a sensor that loses its reading, or gets one back, moves nothing.
-A dark room without the row's wish is timed no longer.
+A timed room has one end, a time that is stored: `clear` after the start, read then. Three things time a room: a start,
+a start of Home Assistant that finds the room lit and without an end to come, and lamps that come back lit after none
+of the room had a reading. A lamp has a reading while it is on or off; unavailable and unknown are none. A lamp lit
+from an app is not timed until the next start, and no sensor that only changes, and no single lamp that drops out and
+comes back, times a room. While a room is timed, each turn on or off of one of the row's sensors counts its time anew;
+a sensor that loses its reading, or gets one back, moves nothing. A `clear` that cannot be read is the time read last,
+and a minute where none was read since Home Assistant started: timing a room always sets an end.
+
+A dark room without the row's wish is timed no longer: nothing is left to switch off, and what a hand lights there
+later is not the end's. A room is dark where every lamp that has a reading is off. The engine reads this when a lamp of
+the room reports off, when the row's wish ends and at a start of Home Assistant; a lit lamp that only loses its reading
+untimes nothing.
 
 At the end the engine reads `presence`. Where it reads on, is unavailable or unknown, or is no entity of Home
 Assistant, the time counts again. Where it reads off, the engine recalls the row's `off` on the room, as a command of
-the row's source, where a lamp is lit; the room is timed no longer. It is the engine's own off, so the room's `hand_off`
-takes no hold. A row that rests keeps a running end: a room still lit at it goes dark.
+the row's source, where a lamp is lit; the room is timed no longer. It is the engine's own off, so the room's
+`hand_off` takes no hold. A row that rests keeps a running end: a room still lit at it goes dark.
 
-The row's wish ends when the lamps it saw lit are switched off, whoever switched them; when a control under `hands` has
-a new event; when the look reads none; and at the room's end, also where no lamp took the look. Its end sends nothing.
-A lamp that cannot be reached ends none, and one that comes back dark gets the look again. At a start of Home Assistant
-the wish of a row that rests is over, and so is one whose lamps are all off. A wish that a rule hands with the row's
-source in the row's slot is the row's wish and ends the same way: a rule may renew the look that way while the room is
-lit. The `off` is a look's name, not a template.
+The row's wish ends when a lamp of the room is switched off and no lamp that has a reading is lit, whoever switched it;
+when a control under `hands` has a new event; when the look reads none; and at the room's end, also where no lamp took
+the look. Its end sends nothing. A lamp without a reading neither keeps the wish nor ends it: lamps that only drop out
+end none, an off beside a lamp that is away ends it, and a lamp that comes back dark while the wish stands gets the
+look again. The engine reads each lamp's report as it comes: a look that lights other lamps than the look before it may
+leave every lamp off for a moment, and that moment ends the wish. The `off` is a look's name, not a template.
 
-After a reload of the tables a row that went, or that has another source, takes its wish and its end with it, and a
-row that came takes a standing wish of its source as its own.
+The row's wish always has an end. A wish that a rule hands with the row's source in the row's slot is the row's wish
+and ends the same way: a rule may renew the look that way while the room is lit. Handed for a room that is not timed,
+it times the room; handed while the row rests, it is refused.
+
+At a start of Home Assistant the engine reads each row again. The row's wish is over where the row rests; where the
+room is dark; where a control under `hands` shows an event newer than the wish, a press while Home Assistant started;
+and where the room's end passed while Home Assistant was down and no lamp is lit. A wish whose end is to come stays
+while no lamp has a reading yet.
+
+After a reload of the tables the row's wish is over where the row rests and where a hand was pressed since the wish
+began. A row that went, or that has another source, takes its wish and its end with it, and a row that came takes a
+standing wish of its source as its own and times its room.
 
 The room's holder names the row under `follow`: its source, the look it gave last and the room's end.
 
