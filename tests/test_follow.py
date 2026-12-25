@@ -10,6 +10,7 @@ import asyncio
 from datetime import timedelta
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from custom_components.tyc_lightdesk import DATA
@@ -50,7 +51,9 @@ class FollowCase(EngineCase):
         assert old in rooms, old
         (self.folder / "rooms.yaml").write_text(rooms.replace(old, new), encoding="utf-8")
 
-    async def boot_home(self, lamps: str = "off", presence: str = "off", tier: str = "warm_low") -> None:
+    async def boot_home(
+        self, lamps: str = "off", presence: str = "off", tier: str = "warm_low", knob: str = BEFORE
+    ) -> None:
         self.lamps(lamps, **({"brightness": 200} if lamps == "on" else {}))
         self.looks()
         for sensor in (MOTION, DOOR, SHOW):
@@ -58,7 +61,7 @@ class FollowCase(EngineCase):
         self.hass.states.async_set(PRESENCE, presence)
         self.hass.states.async_set(TIER, tier)
         self.hass.states.async_set(CLEAR, str(self.TIME))
-        self.hass.states.async_set(KNOB, BEFORE, {"event_type": "turn"})
+        self.hass.states.async_set(KNOB, knob, {"event_type": "turn"})
         self.assertTrue(await self.setup_engine())
         await self.start()
 
@@ -292,6 +295,105 @@ class EndTests(FollowCase):
         await self.settle()
         self.assertIsNone(self.rows_wish())
 
+    async def test_an_off_ends_the_wish_beside_a_lamp_that_has_no_reading(self) -> None:
+        for gone in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            with self.subTest(gone):
+                await self.lit_by_the_row()
+                self.set(STAIRS[1], gone)
+                self.set(STAIRS[0], "off")
+                await self.settle()
+                # Every lamp that reads is off: the stairs were switched off, and nothing is left to time.
+                self.assertEqual((self.rows_wish(), self.end(), len(self.holds())), (None, None, 1))
+                # Back dark, the lamp that was away is not lit, nor is the room once the hold is over.
+                self.set(STAIRS[1], "off")
+                await self.settle()
+                for hold in self.holds():
+                    await self.call("release", id=hold.id)
+                await self.settle()
+                self.assertEqual([call for call in self.calls.take() if call[1] == "turn_on"], [])
+                self.set(MOTION, "off")
+                self.set(PRESENCE, "off")
+                await self.settle()
+
+    async def test_an_off_of_the_last_lit_lamp_ends_the_wish_beside_a_dark_lamp_that_drops_out(self) -> None:
+        await self.lit_by_the_row()
+        # A look that lights a part: one lamp is off, and that one drops out.
+        self.set(STAIRS[1], "off")
+        self.set(STAIRS[1], STATE_UNAVAILABLE)
+        await self.settle()
+        self.assertIsNotNone(self.rows_wish())
+        self.set(STAIRS[0], "off")
+        await self.settle()
+        self.assertEqual((self.rows_wish(), self.end()), (None, None))
+
+    async def test_lamps_that_read_unknown_and_come_back_lit_are_timed(self) -> None:
+        await self.lit_by_the_row()
+        for lamp in STAIRS:
+            self.set(lamp, STATE_UNKNOWN)
+        await self.leave()
+        await self.past_the_time()
+        self.calls.take()
+        self.assertEqual((self.rows_wish(), self.end()), (None, None))
+        for lamp in STAIRS:
+            self.set(lamp, "on", brightness=60)
+        await self.settle()
+        self.assertIsNotNone(self.end())
+        await self.past_the_time()
+        self.assertEqual(self.calls.take(), OFF)
+
+    async def test_a_dark_room_without_the_wish_is_timed_no_longer(self) -> None:
+        # No lamp took the look, and then the wish ends: by its look, by a hand, by a reload of the tables.
+        for case in ("look", "hand", "reload"):
+            with self.subTest(case):
+                self.calls.refuse("light", "turn_on", times=50)
+                await self.walk_in()
+                self.assertEqual((self.rows_wish() is not None, self.end() is not None), (True, True))
+                if case == "look":
+                    self.set(TIER, "none")
+                elif case == "hand":
+                    self.set(KNOB, dt_util.utcnow().isoformat(timespec="milliseconds"), event_type="turn")
+                else:
+                    self.rewrite("\"{{ states('input_select.stairs_tier') }}\"", "\"{{ 'none' }}\"")
+                    await self.hass.services.async_call(DOMAIN, "reload", {}, blocking=True)
+                await self.settle()
+                self.assertEqual((self.rows_wish(), self.end()), (None, None))
+                # Lit by hand after it, the stairs stay lit.
+                self.calls.refuse("light", "turn_on", times=0)
+                await self.lit_by_hand()
+                await self.past_the_time()
+                self.assertEqual([call for call in self.calls.take() if call[1] == "turn_off"], [])
+                if case == "reload":
+                    self.rewrite("\"{{ 'none' }}\"", "\"{{ states('input_select.stairs_tier') }}\"")
+                    await self.hass.services.async_call(DOMAIN, "reload", {}, blocking=True)
+                for entity_id, state in (
+                    (TIER, "warm_low"),
+                    (MOTION, "off"),
+                    (PRESENCE, "off"),
+                    *((x, "off") for x in STAIRS),
+                ):
+                    self.set(entity_id, state)
+                await self.settle()
+                for hold in self.holds():
+                    await self.call("release", id=hold.id)
+                await self.settle()
+                self.calls.take()
+
+    async def test_a_wish_of_the_rows_source_times_a_room_that_was_not_timed(self) -> None:
+        await self.lit_by_hand()
+        self.assertIsNone(self.end())
+        await self.call("wish", slot="rule", look="alarm_red", address="stairs", source="stairs_motion")
+        await self.settle()
+        self.assertIsNotNone(self.end())
+        await self.past_the_time()
+        self.assertEqual((self.calls.take()[-2:], self.rows_wish()), (OFF, None))
+
+    async def test_a_wish_of_the_rows_source_is_refused_while_the_row_rests(self) -> None:
+        self.set(TIER, "none")
+        await self.settle()
+        with self.assertRaises(HomeAssistantError):
+            await self.call("wish", slot="rule", look="alarm_red", address="stairs", source="stairs_motion")
+        self.assertEqual((self.rows_wish(), self.calls.take()), (None, []))
+
     async def test_a_press_of_a_hand_ends_the_wish_and_sends_nothing(self) -> None:
         await self.lit_by_the_row()
         self.set(KNOB, dt_util.utcnow().isoformat(timespec="milliseconds"), event_type="turn")
@@ -398,6 +500,46 @@ class StartOfHomeAssistantTests(FollowCase):
         await self.settle()
         self.assertEqual(self.calls.take(), [])
 
+    async def test_a_start_after_the_rooms_end_frees_a_wish_whose_room_is_not_lit(self) -> None:
+        await self.lit_by_the_row()
+        self.set(CLEAR, "0.2")
+        await self.leave()
+        await self.kill_and_start()
+        await asyncio.sleep(0.3)
+        # The end passed while Home Assistant was down, and the lamps are not back at the start.
+        await self.boot_home(lamps=STATE_UNAVAILABLE)
+        self.assertEqual((self.rows_wish(), self.end()), (None, None))
+        for lamp in STAIRS:
+            self.set(lamp, "off")
+        await self.settle()
+        self.assertEqual(self.calls.take(), [])
+
+    async def test_a_start_with_dark_lamps_leaves_no_end(self) -> None:
+        await self.lit_by_the_row()
+        await self.leave()
+        await self.kill_and_start()
+        await self.boot_home(lamps="off")
+        self.assertEqual((self.rows_wish(), self.end(), self.calls.take()), (None, None, []))
+
+    async def test_a_press_of_a_hand_while_home_assistant_was_down_frees_the_wish(self) -> None:
+        await self.lit_by_the_row()
+        await self.kill_and_start()
+        await asyncio.sleep(0.01)
+        pressed = dt_util.utcnow().isoformat(timespec="milliseconds")
+        await self.boot_home(lamps="on", presence="on", knob=pressed)
+        self.assertEqual((self.rows_wish(), self.calls.take()), (None, []))
+        # The lit stairs still go dark at their end.
+        self.assertIsNotNone(self.end())
+
+    async def test_a_time_that_cannot_be_read_switches_nothing_off_on_someone(self) -> None:
+        await self.lit_by_the_row()
+        await self.kill_and_start()
+        await self.boot_home(lamps="on", presence="on")
+        self.set(CLEAR, STATE_UNAVAILABLE)
+        self.desk._quiet_ended("stairs")
+        await self.settle()
+        self.assertEqual((self.calls.take(), self.rows_wish() is not None, self.end() is not None), ([], True, True))
+
     async def test_lamps_that_are_not_back_at_a_start_keep_the_wish(self) -> None:
         await self.lit_by_the_row()
         await self.kill_and_start()
@@ -468,6 +610,8 @@ class ReloadTests(FollowCase):
         await self.settle()
         self.rewrite("source: dusk_rule", "source: stairs_motion")
         await self.reload()
+        # The wish is the row's now, so the stairs are timed.
+        self.assertIsNotNone(self.end())
         self.set(STAIRS[0], "off")
         await self.settle()
         self.assertIsNone(self.rows_wish())
