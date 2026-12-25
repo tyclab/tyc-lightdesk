@@ -136,8 +136,6 @@ RETRY_CAP = 60.0
 """Exponential backoff bounds after a repeated send refusal or timeout on the same target."""
 RETRIES = 5
 """Times a look or a kept picture that did not go out is tried again: over about 80 seconds, then no more by itself."""
-RETURN = 60.0
-"""Seconds within which the lamps of a room that get their reading back count as one return of the room."""
 UNREAD_CLEAR = 60.0
 """Seconds a room with a rule row is timed where its row's time cannot be read and none was read before."""
 COMMAND_LIMIT = 30.0
@@ -463,9 +461,6 @@ class Lightdesk:
         self.quiet_timers: dict[str, CALLBACK_TYPE] = {}
         self.row_looks: dict[str, str | None] = {}
         """Per room with a rule row that was read, the look it gave when it was last read: None where it named none."""
-        self.returned: dict[str, datetime] = {}
-        """Per lamp of a room with a rule row, when it last got its reading back: a room comes back where its lamps
-        do so within `RETURN` seconds of each other. Older than that, a time here counts for nothing."""
         self.row_clears: dict[str, float] = {}
         """Per room with a rule row, the time its row gave when it was last read."""
 
@@ -2221,14 +2216,15 @@ class Lightdesk:
         rows = self.tables.follows
         if sensors := sorted({sensor for row in rows.values() for sensor in (*row.starts, row.presence)}):
             self.watching.append(async_track_state_change_event(self.hass, sensors, self._row_sensor_changed))
-        # A row that cannot be read now keeps the look it gave last; one that never was read has none yet.
+        # A row that cannot be read now keeps the look it gave last, where the tables still have it for the room;
+        # one that never was read has none yet.
         looks = self.row_looks
         self.row_looks = {}
         for room, row in rows.items():
             read, look = self._read_look(row)
             if read:
                 self.row_looks[room] = look
-            elif room in looks:
+            elif room in looks and (looks[room] is None or not look_misfits(self.tables, looks[room], room)):
                 self.row_looks[room] = looks[room]
         for room, row in rows.items():
             if not is_template(row.look):
@@ -2650,10 +2646,6 @@ class Lightdesk:
     async def _hold_hand_off(self, hand_off: HandOff, lamps: tuple[str, ...]) -> None:
         if self.tables.hand_offs.get(hand_off.room) != hand_off:
             return
-        # Read again now that the reports of the turn are in: a look that lights other lamps than the look before
-        # it leaves every lamp off for a moment, and that moment is no off.
-        if self._lit(self.tables.lamps(hand_off.lamps) or ()):
-            return
         lamps = tuple(lamp for lamp in lamps if lamp in (self.tables.lamps(hand_off.held) or ()))
         try:
             wish_id = await self.async_wish(
@@ -2752,8 +2744,10 @@ class Lightdesk:
 
     @callback
     def _quiet_ended(self, room: str) -> None:
-        """The room's end. Someone read, or a presence without a reading: the time counts again. Nobody: the row's
-        off where a lamp is lit, the end of the row's wish, and the room is timed no longer."""
+        """The room's end. Someone read, or a presence without a reading: the time counts again. Nobody: the end of
+        the row's wish, the row's off where a lamp is lit, and the room is timed no longer. Where no lamp of the
+        room has a reading the off would find none: the time counts again, and the end reads the room when a lamp
+        does."""
         self.quiet_timers.pop(room, None)
         row = self.tables.follows.get(room)
         if row is None:
@@ -2764,12 +2758,14 @@ class Lightdesk:
         if state is None or state.state != STATE_OFF:
             self._time(room)
             return
-        if self._lit(self.tables.rooms[room]) and not self._command_misfits(
-            "recall", room, row.source, None, None, row.off
-        ):
+        lamps = self.tables.rooms[room]
+        if self._lit(lamps) and not self._command_misfits("recall", room, row.source, None, None, row.off):
             self._queue_command(action="recall", address=room, source=row.source, look=row.off)
         if (wish := self._row_wish(row)) is not None:
             self._end(wish.id, "its room's time ended")
+        if not self._readings(lamps):
+            self._time(room)
+            return
         async_dispatcher_send(self.hass, SIGNAL)
         self.hass.async_create_task(self._save(), "tyc_lightdesk save", eager_start=False)
 
@@ -2777,7 +2773,7 @@ class Lightdesk:
     def _row_start(self, row: Follow) -> None:
         """A start: the room is timed, and a dark room gets the row's wish. Not while the row rests, `unless` reads
         on or a higher slot holds a lamp of the room: then nothing is timed and no wish waits. A lit room keeps what
-        it shows."""
+        it shows, and a room none of whose lamps has a reading gets no wish."""
         if (look := self._row_look(row)) is None:
             return
         if row.unless is not None and self.hass.states.is_state(row.unless, STATE_ON):
@@ -2787,15 +2783,15 @@ class Lightdesk:
         if any((holder := self.winner(lamp)) is not None and rank[holder.slot] < rank[row.slot] for lamp in lamps):
             return
         self._time(row.room)
-        if self._lit(lamps) or not any(reachable(self.hass, lamp) for lamp in lamps):
-            return
-        self.hass.async_create_task(self._row_wishes(row, look), "tyc_lightdesk follow", eager_start=True)
+        if self._dark(lamps):
+            self.hass.async_create_task(self._row_wishes(row, look), "tyc_lightdesk follow", eager_start=True)
 
     async def _row_wishes(self, row: Follow, look: str) -> None:
         try:
             await self.async_wish(slot=row.slot, look=look, address=row.room, source=row.source)
         except Refused as err:
             LOGGER.warning("A start of %s lights nothing: %s", row.room, err)
+            self._rows_untimed((row.room,))
 
     @callback
     def _row_sensor_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -2839,63 +2835,26 @@ class Lightdesk:
         readings = self._readings(lamps)
         return bool(readings) and STATE_ON not in readings
 
-    def _room_returns(self, lamps: tuple[str, ...], lamp: str) -> bool:
-        """Whether a lamp that got its reading back brings its room back: every other lamp of the room that has a
-        reading got it back within the last `RETURN` seconds too. One lamp that drops out and comes back beside
-        lamps that kept their reading is no return of the room, whatever those show and whenever a hand changed
-        them."""
-        now = dt_util.utcnow()
-        for other in lamps:
-            state = self.hass.states.get(other)
-            if other == lamp or state is None or state.state not in (STATE_ON, STATE_OFF):
-                continue
-            back = self.returned.get(other)
-            if back is None or (now - back).total_seconds() > RETURN:
-                return False
-        return True
-
     @callback
     def _row_lamp_changed(self, room: str, lamp: str, old: State | None, new: State) -> None:
-        """A lamp of a room with a rule row reports. What the engine does follows from this report and from what the
-        room's lamps read now; of the lamps it keeps only when each got its reading back, for a minute's use."""
-        back = old is None or old.state not in (STATE_ON, STATE_OFF)
-        if back and new.state in (STATE_ON, STATE_OFF):
-            self.returned[lamp] = dt_util.utcnow()
+        """A lamp of a room with a rule row reports. Only a lamp that read on and reads off is an off: one that loses
+        its reading, or gets one back, is neither an on nor an off, whatever it reads then. An off that leaves no
+        lamp lit, of those that have a reading: the room was switched off, whoever did it, so it is no longer the
+        row's, and without the wish it is timed no longer."""
         if lamp in self.signaling:
             return  # a signal's blink switches nothing on or off
-        row = self.tables.follows[room]
-        # A room that comes back lit is timed, as at a start of Home Assistant.
-        if (
-            back
-            and new.state == STATE_ON
-            and room not in self.quiet
-            and not self._row_rests(row)
-            and self._room_returns(self.tables.rooms[room], lamp)
-        ):
-            self._time(room)
-        # An off is read once the reports of this turn are in: a look that lights other lamps than the look before
-        # it leaves every lamp off for a moment, and that moment is no off.
-        if new.state == STATE_OFF:
-            self.hass.loop.call_soon(self._room_off, room, not back)
-
-    @callback
-    def _room_off(self, room: str, switched: bool) -> None:
-        """A lamp of the room reported off. Where no lamp that has a reading is lit now: switched off, whoever did
-        it, the room is no longer the row's, and without the wish it is timed no longer. A lamp without a reading
-        neither keeps the wish nor ends it, and one that comes back dark gets the look again."""
-        row = self.tables.follows.get(room)
-        if row is None or not self._dark(self.tables.rooms[room]):
+        if old is None or (old.state, new.state) != (STATE_ON, STATE_OFF) or not self._dark(self.tables.rooms[room]):
             return
-        if switched and (wish := self._row_wish(row)) is not None:
+        if (wish := self._row_wish(self.tables.follows[room])) is not None:
             self._end(wish.id, "its room's lamps are off")
         self._rows_untimed((room,))
 
     @callback
     def _rows_untimed(self, rooms: Iterable[str]) -> None:
         """A dark room without its row's wish is timed no longer: nothing is left to switch off, and what a hand
-        lights there later is not the end's. Read when a lamp of the room reports off, when the row's wish ends, and
-        at a start of Home Assistant and after a reload of the tables; a lamp that only loses its reading untimes
-        nothing."""
+        lights there later is not the end's. Read when a lamp of the room is switched off, when the row's wish ends
+        or is refused, and at a start of Home Assistant and after a reload of the tables. A lamp that loses its
+        reading or gets one back untimes nothing: the room's end reads the room when it comes."""
         for room in list(rooms):
             if (
                 room in self.quiet
@@ -2948,19 +2907,20 @@ class Lightdesk:
 
     @callback
     def _rows_started(self) -> None:
-        """At a start of Home Assistant: an end to come is kept. A room without one is timed from now where it is
-        lit; where it is not, its time ended while Home Assistant was down, and so has the row's wish."""
+        """At a start of Home Assistant: an end to come is kept. A room without one had its time end while Home
+        Assistant was down, or had none: where no lamp is lit the row's wish is over, and the room is timed from now
+        where a lamp is lit or none has a reading yet. The end reads the room when it comes."""
         self._rows_read(self.dropped, start=True)
         for room, row in self.tables.follows.items():
             self._quiet_arm(room)
             if room in self.quiet:
                 continue
-            if self._lit(self.tables.rooms[room]):
-                if not self._row_rests(row):
-                    self._time(room)
-            elif (wish := self._row_wish(row)) is not None:
+            lamps = self.tables.rooms[room]
+            if not self._lit(lamps) and (wish := self._row_wish(row)) is not None:
                 LOGGER.info("Wish %s of %s dropped at the start: its room's time ended", wish.id, wish.source)
                 self.dropped.append(self._remove(wish.id))
+            if not self._dark(lamps) and not self._row_rests(row):
+                self._time(room)
         self._rows_untimed(self.tables.follows)
 
     @callback
