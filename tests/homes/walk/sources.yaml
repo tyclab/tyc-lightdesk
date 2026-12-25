@@ -1,0 +1,4 @@
+# The library's rule, and a second source a reload gives the stairs' row.
+sources:
+  library_motion: {slots: [rule]}
+  spare_rule: {slots: [rule]}
