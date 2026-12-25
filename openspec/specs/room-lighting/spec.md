@@ -1342,10 +1342,10 @@ Met by: whoever writes a home's tables; a person at home.
 
 ### Requirement: A room with a rule row has one stored end
 
-A start, a start of Home Assistant that finds the room lit, and a room that comes back lit SHALL time a room. A lamp
-a hand lights, a signal's blink and one lamp back beside lamps that kept their reading SHALL time none. While a room
-is timed, each turn on or off of a sensor of the row SHALL count the time anew. A start of Home Assistant SHALL keep
-an end to come. A dark room without the row's wish SHALL be timed no longer.
+A start SHALL time a room, and so SHALL a start of Home Assistant that finds no end to come and the room lit or without
+a reading. A lamp a hand lights, a signal's blink, and lamps that lose their reading or get it back SHALL time none.
+While a room is timed, each turn on or off of a sensor of the row SHALL count the time anew. A start of Home Assistant
+SHALL keep an end to come. A dark room without the row's wish SHALL be timed no longer.
 
 Met by: a home's rules; a person at home.
 
@@ -1373,13 +1373,6 @@ Met by: a home's rules; a person at home.
 - **WHEN** Home Assistant starts with an end to come, with an end that passed while it was down, and with lit stairs
   that have none
 - **THEN** the first is kept and switches the stairs off at its time; the other two count the row's time from the start
-- Proof: `tests/test_follow.py`.
-
-#### Scenario: The lamps come back lit
-
-- **WHEN** the stairs' lamps were unavailable, or in a second run unknown, at their end and come back lit with nobody
-  there
-- **THEN** the stairs get an end and go dark at it
 - Proof: `tests/test_follow.py`.
 
 #### Scenario: The wish ends on dark stairs
@@ -1410,23 +1403,68 @@ Met by: a home's rules; a person at home.
 
 #### Scenario: One lamp comes back beside a lamp that kept its reading
 
-- **WHEN** one lamp of the stairs drops out and comes back lit while the other kept its reading, lit or dark; and
-  in a second run longer after the other came back than a return takes
+- **WHEN** one lamp of the stairs drops out and comes back lit while the other kept its reading, lit or dark
 - **THEN** the stairs have no end
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: The lamps come back lit
+
+- **WHEN** stairs lit by hand lose every lamp's reading and the lamps come back lit, one after the other; and in a
+  second run come back dark, in the other order
+- **THEN** the stairs have no end and take no hold; lit by hand after it they stay lit
 - Proof: `tests/test_follow.py`.
 
 #### Scenario: The dark lamp comes back first
 
-- **WHEN** both lamps of the stairs lose their reading, and the dark one comes back before the lit one
-- **THEN** the stairs get an end and go dark at it
+- **WHEN** both lamps of the dark stairs lose their reading, and one comes back dark before the other comes back lit
+- **THEN** the stairs have no end and stay lit
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: A lamp drops out just after the lamps came back
+
+- **WHEN** both lamps of the stairs come back dark, a hand lights the stairs, and one lamp drops out and comes back
+- **THEN** the stairs have no end and stay lit
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: Lamps drop out one after the other
+
+- **WHEN** in stairs lit by hand first one lamp drops out and comes back, then the other
+- **THEN** the stairs have no end and stay lit
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: A start in the turn of the room's off
+
+- **WHEN** a rule's off switches the lit stairs off, and in the same turn someone walks in, a look comes where
+  someone is read, or a rule hands the row's wish
+- **THEN** the stairs get the look, the row's wish and an end, and go dark at it
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: A start whose wish is refused
+
+- **WHEN** a start in the dark stairs asks for a look the engine refuses for them
+- **THEN** no lamp gets a call, the row has no wish and the stairs have no end
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: A walk while no lamp has a reading
+
+- **WHEN** someone walks over the stairs while their lamps are unavailable, or in a second run unknown, and the
+  lamps come back lit
+- **THEN** the walk times the stairs and makes no wish, and the stairs go dark at that end
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: No lamp has a reading at a start
+
+- **WHEN** Home Assistant starts with no end stored and the stairs' lamps unavailable, and they come back lit, or
+  in a second run dark
+- **THEN** the stairs are timed at the start; lit, they go dark at that end; dark, the end is gone when it comes
 - Proof: `tests/test_follow.py`.
 
 ### Requirement: At the room's end the engine recalls the row's off
 
-At a room's end the engine SHALL read the row's presence. Where it reads on, is unavailable or unknown, or is no
-entity, the time SHALL count again: a time that cannot be read SHALL be the one read last, or a minute. Where it reads
-off the engine SHALL recall the row's `off` on the room, as a command of the row's source, where a lamp of the room is
-lit, and the room SHALL be timed no longer. That off SHALL take no hold.
+At a room's end the engine SHALL read the row's presence. Where it reads on or has no reading the time SHALL count
+again; a time that cannot be read SHALL be the one read last, or a minute. Where it reads off the row's wish SHALL be
+over and the engine SHALL recall the row's `off` where a lamp is lit, taking no hold. Where no lamp has a reading it
+SHALL send no off and the time SHALL count again; else the room SHALL be timed no longer.
 
 Met by: a home's rules; a person at home.
 
@@ -1448,12 +1486,26 @@ Met by: a home's rules; a person at home.
 - **THEN** no lamp gets a call, the row's wish stands and the stairs have an end again
 - Proof: `tests/test_follow.py`.
 
+#### Scenario: No lamp has a reading at the end
+
+- **WHEN** the row lit the stairs, their lamps are unavailable, or in a second run unknown, at their end with nobody
+  there, and come back lit after a second end
+- **THEN** at the first end the row's wish is over, no lamp gets a call and the stairs have an end again; so at the
+  second; back lit, the stairs go dark at the end that runs
+- Proof: `tests/test_follow.py`.
+
+#### Scenario: The lamps come back dark after the end waited
+
+- **WHEN** the stairs' end came while their lamps were unavailable, and the lamps come back dark
+- **THEN** no lamp gets a call, and the end is gone when it comes
+- Proof: `tests/test_follow.py`.
+
 ### Requirement: The row's wish ends by an off, a hand, its look or the room's end
 
 The row's wish SHALL end when a lamp is switched off and no lamp that has a reading is lit, when a control under
 `hands` has a new event, when the row's look reads none, and at the room's end. Its end SHALL send nothing and SHALL
-leave a running end. A lamp without a reading SHALL neither keep nor end it; one that comes back dark SHALL get the
-look again. A wish handed with the row's source in the row's slot SHALL be the row's wish.
+leave a running end. A lamp without a reading SHALL neither keep nor end it; one that was unavailable and comes back
+SHALL get the look again. A wish handed with the row's source in the row's slot SHALL be the row's wish.
 
 Met by: a home's rules; a person at home.
 
@@ -1523,7 +1575,8 @@ Met by: a home's rules; a person at home.
 #### Scenario: A start after the room's end
 
 - **WHEN** the stairs' end passes while Home Assistant is down, and it starts while their lamps are unavailable
-- **THEN** the row's wish is over at the start, and the lamps that come back dark get no call
+- **THEN** the row's wish is over at the start and the stairs are timed; the lamps that come back dark get no call,
+  and the end is gone when it comes
 - Proof: `tests/test_follow.py`.
 
 #### Scenario: A lamp without a reading at a start
@@ -1532,17 +1585,18 @@ Met by: a home's rules; a person at home.
 - **THEN** the wish is over and the stairs have no end
 - Proof: `tests/test_follow.py`.
 
+#### Scenario: Lamps swap in one turn
+
+- **WHEN** the row lit the stairs, one lamp is off, and a rule's look lights that one and switches the lit one off,
+  the off reported first
+- **THEN** the row's wish is over at the off and the stairs have no end; they stay lit until the next start
+- Proof: `tests/test_follow.py`.
+
 #### Scenario: A hand pressed while Home Assistant was down
 
 - **WHEN** Home Assistant starts with a stored wish of the row, lit stairs, and the knob showing an event newer than
   the wish
 - **THEN** the wish is over, no lamp gets a call, and the stairs still have an end
-- Proof: `tests/test_follow.py`.
-
-#### Scenario: Lamps swap in one turn
-
-- **WHEN** the row lit the stairs, one lamp is off, and in one turn the lit lamp reports off and the other on
-- **THEN** the row's wish stands and the stairs keep their end
 - Proof: `tests/test_follow.py`.
 
 ### Requirement: A hand_off may end once its room is lit
@@ -1590,7 +1644,8 @@ Met by: a home's rules; whoever writes a home's tables.
 
 After a reload a row that went, or that has another source, SHALL take its wish and its end with it. A row whose look
 reads none SHALL have no wish. A row that came SHALL take a standing wish of its source as its own and SHALL time its
-room. A dark room without the row's wish SHALL have no end after it.
+room. A row that cannot be read SHALL keep its last look only where the tables still have it. A dark room without the
+row's wish SHALL have no end after it.
 
 Met by: whoever writes a home's tables.
 
@@ -1624,6 +1679,13 @@ Met by: whoever writes a home's tables.
 - **THEN** the wish is over and the stairs have no end; lit by hand after it, they stay lit
 - Proof: `tests/test_follow.py`.
 
+#### Scenario: A look the tables no longer have
+
+- **WHEN** the row's look cannot be read, a reload brings tables without the look the row gave last, and someone
+  walks over the stairs
+- **THEN** no lamp gets a call and the stairs have no end; lit by hand after it, they stay lit
+- Proof: `tests/test_follow.py`.
+
 ### Requirement: The row's wish always has an end
 
 A wish handed with the row's source in the row's slot SHALL time a room that is not timed, and SHALL be refused with
@@ -1653,42 +1715,59 @@ Met by: a home's rules; whoever changes the engine.
 
 ### Requirement: A rule row's state is whole after any order of events
 
-Whatever happens to rooms with a rule row, and in whatever order: a wish of a row SHALL have an end, an end SHALL
-have its timer and lie within the row's time, a row that rests SHALL have no wish, and a dark room without the wish
-SHALL have no end unless a lamp that was lit lost its reading. The store SHALL hold what the engine holds. A room
-SHALL get an end only by what times a room, and a lamp a call only for the row's wish or the room's end.
+In whatever order things happen to rooms with a rule row: a wish of a row SHALL have an end, an end its timer, and
+a row that rests no wish. A dark room without the wish SHALL have no end but one that stands since a lamp lost its
+reading or got it back. The store SHALL hold what the engine holds. No end and no call SHALL be without its reason,
+and a start in a dark room that nothing holds SHALL make the row's wish.
 
 Met by: whoever changes the engine.
 
 #### Scenario: A walk through the row's events
 
 - **WHEN** in two rooms with a row the lamps and sensors turn on and off and lose their reading, alone or two in one
-  turn; the look and the time go and come; a hand is pressed, away and given back; a rule hands a row's wish; a look
-  is refused; a signal blinks; a higher slot takes a room; holds are released; a bridge is away and comes back with a
-  lamp left behind; the tables reload, also with another source, look or presence or without the row; and Home
-  Assistant stops or is killed and starts at once, past a room's end or in a changed home, with the lamps there, late
-  or one left behind, in orders drawn from seeds
-- **THEN** after each step each row's state is whole and no call or end is without its reason, and after the last a
-  walk through each dark room lights it and it goes dark at its end
+  turn; one lamp or all lose their reading and come back, as they were, changed or all but one; a room goes dark, by
+  a rule's off or a hand's, with a walk in the same turn; the look and the time go and come; a hand is pressed, away
+  and given back; a rule hands a row's wish; a look is refused; a signal blinks; a higher slot takes a room; holds
+  are released; the tables reload, also with another source, look or presence, without the row, or without a look
+  while the row cannot be read; and Home Assistant stops or is killed and starts at once, past a room's end or in a
+  changed home, with the lamps there, late or one left behind, in orders drawn from seeds
+- **THEN** after each step each row's state is whole, no call or end is without its reason, no step that only
+  changes a lamp's reading has changed a wish or an end, and each start in a dark room made the wish; after the last
+  a walk through each dark room lights it and it goes dark at its end
 - Proof: `tests/test_follow.py`.
 
-### Requirement: An off is read once the reports of its turn are in
+### Requirement: A lamp that loses its reading or gets it back switches nothing
 
-When lamps of a room report off and on in one turn of Home Assistant, as in one message of a bridge, the engine SHALL
-read the off after them. Where a lamp of the room is lit then, the row's wish SHALL stand, the room's end SHALL stay,
-and no `hand_off` hold SHALL start.
+A lamp of a room with a rule row that loses its reading, or gets one back, SHALL be neither an on nor an off. It
+SHALL change neither the row's wish nor the room's end nor a hold, alone or with every lamp of the room, in any
+order, whether the room is dark, lit by the row, lit by hand or held. A lamp that was unavailable SHALL get the look
+that wins on it again.
 
 Met by: a home's rules; a person at home.
 
-#### Scenario: A look that lights other lamps than the look before it
+#### Scenario: Lamps lose their reading
 
-- **WHEN** one lamp of the stairs is lit, and in one turn it reports off and the other reports on, with the row's
-  wish standing and, in a second run, in stairs lit by hand
-- **THEN** the wish stands, the end stays where it was, and no hold starts
-- Proof: `tests/test_follow.py`.
+- **WHEN** one lamp of the stairs, or every lamp, becomes unavailable or unknown, in each of the four rooms
+- **THEN** the wish, the end and the holds stay and no lamp gets a call
+- Proof: `tests/test_follow.py`, `TableTests`.
 
-#### Scenario: The hold of an off is taken in a dark room
+#### Scenario: One lamp comes back
 
-- **WHEN** the hold of an off from outside is taken after a reload of the tables, the library dark
-- **THEN** the hold stands on the lamps its row names
-- Proof: `tests/test_holds.py`.
+- **WHEN** one lamp that was away comes back, lit or dark, beside a lamp that kept its reading
+- **THEN** the wish, the end and the holds stay; where the row's wish stands a lamp that was unavailable gets its
+  look again, and in a held room the hold's off
+- Proof: `tests/test_follow.py`, `TableTests`.
+
+#### Scenario: Every lamp comes back
+
+- **WHEN** every lamp was away and they come back one after the other, as they were or changed, in either order
+- **THEN** the wish, the end and the holds stay: dark stairs that come back lit and stairs lit by hand have no end,
+  and stairs the row lit that come back dark keep the wish until their end
+- Proof: `tests/test_follow.py`, `TableTests`.
+
+#### Scenario: A start of Home Assistant
+
+- **WHEN** Home Assistant starts with the lamps there, with the lamps late, and with one lamp that stays away
+- **THEN** with the lamps there dark stairs have no end and lit ones have one; with no lamp read at the start the
+  stairs are timed, the lamps that come back change nothing, and the end reads the stairs when it comes
+- Proof: `tests/test_follow.py`, `TableTests`.
