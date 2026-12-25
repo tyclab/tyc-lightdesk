@@ -1248,6 +1248,11 @@ class HandOffPartTests(PartCase):
         text = rooms.read_text(encoding="utf-8")
         rooms.write_text(text.replace(f"[{', '.join(self.CORNER)}]", f"[{self.READING}]"), encoding="utf-8")
         await self.hass.services.async_call(DOMAIN, "reload", blocking=True)
+        # The library is dark, as when an off's hold is taken; a rule's off as this one starts no hold by itself.
+        for lamp in LIBRARY:
+            self.hass.states.async_set(lamp, "off", context=Context(parent_id="a rule"))
+        await self.settle()
+        self.calls.take()
         await self.desk._hold_hand_off(row, tuple(LIBRARY))
         await self.settle()
         self.assertEqual(self.held(), [self.READING])
