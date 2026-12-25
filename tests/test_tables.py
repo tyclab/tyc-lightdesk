@@ -88,6 +88,11 @@ MISTAKES = {
         attic(**{'"off"': "dark"}),
         "more.yaml: rooms.attic.follow.off: 'dark' is no look",
     ),
+    "a rule row whose off is a template": (
+        "more.yaml",
+        attic(**{'"off"': "\"{{ 'off' }}\""}),
+        "more.yaml: rooms.attic.follow.off: the off is a look's name, not a template",
+    ),
     "a rule row whose look changes other lamps": (
         "more.yaml",
         attic(look="library_dusk"),
